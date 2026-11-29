@@ -95,6 +95,17 @@ public class PTPCameraNativePlugin extends Plugin {
     private static final int PTP_OC_CANON_RemoteLiveView     = 0x9116;
     private static final int PTP_OC_CANON_GetLiveViewImage  = 0x9120;
     private static final int PTP_OC_NIKON_GetLiveViewImage  = 0x9201;
+    // v4.8.1: Sony Alpha (ILCE/A7/A9/A1) PC Remote vendor extensions
+    // Reference: libgphoto2 camlibs/ptp2/sony.c — Sony uses MTP-layered control.
+    // Camera must be set to "PC Remote" USB mode (NOT Mass Storage / MTP).
+    private static final int PTP_OC_SONY_GetLiveViewImage      = 0x9201;
+    private static final int PTP_OC_SONY_SetControlDeviceA     = 0x9202; // enable PC Remote subsystem
+    private static final int PTP_OC_SONY_GetControlDeviceDesc  = 0xC686;
+    // Sony SetControlDeviceA values (param 1 = device id, param 2 = mode)
+    private static final int SONY_DEV_PC_REMOTE      = 0x0200;
+    private static final int SONY_DEV_LIVE_VIEW      = 0x0201;
+    // Sony vendor IDs
+    private static final int VENDOR_SONY             = 1356; // 0x054C
 
     // PTP response codes
     private static final int PTP_RC_OK                  = 0x2001;
@@ -123,6 +134,13 @@ public class PTPCameraNativePlugin extends Plugin {
     private int sessionTransactionId = 0;
     private boolean sessionOpen = false;
     private boolean permissionGranted = false;
+    // v4.8.1: Synchronization primitives for awaiting USB permission response.
+    // Previously requestPermission returned immediately → openCamera rejected before
+    // the user even saw the permission dialog. Now we block until the BroadcastReceiver
+    // fires (with a 30s timeout).
+    private final Object permissionLock = new Object();
+    private boolean permissionResponseReceived = false;
+    private UsbDevice pendingPermissionDevice = null;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
@@ -131,17 +149,26 @@ public class PTPCameraNativePlugin extends Plugin {
         public void onReceive(Context context, Intent intent) {
             String action = intent.getAction();
             if (ACTION_USB_PERMISSION.equals(action)) {
-                synchronized (this) {
-                    UsbDevice device = (UsbDevice) intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
-                    if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
-                        if (device != null) {
-                            permissionGranted = true;
-                            Log.i(TAG, "USB permission GRANTED for device: " + device.getDeviceName());
-                        }
+                UsbDevice device = (UsbDevice) intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+                boolean granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false);
+                synchronized (permissionLock) {
+                    permissionResponseReceived = true;
+                    permissionGranted = granted;
+                    if (granted) {
+                        Log.i(TAG, "USB permission GRANTED for device: "
+                            + (device != null ? device.getDeviceName() : "(unknown)"));
                     } else {
                         Log.w(TAG, "USB permission DENIED");
-                        permissionGranted = false;
                     }
+                    permissionLock.notifyAll();
+                }
+            } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)) {
+                UsbDevice device = (UsbDevice) intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+                Log.i(TAG, "USB device detached: " + (device != null ? device.getDeviceName() : "(unknown)"));
+                // If current device was detached, close session
+                if (currentDevice != null && device != null
+                    && currentDevice.getDeviceName().equals(device.getDeviceName())) {
+                    closeCameraInternal();
                 }
             }
         }
@@ -158,12 +185,17 @@ public class PTPCameraNativePlugin extends Plugin {
             IntentFilter filter = new IntentFilter(ACTION_USB_PERMISSION);
             filter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
             filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
+            // v4.8.1: CRITICAL FIX — must use RECEIVER_EXPORTED on Android 13+.
+            // ACTION_USB_PERMISSION and ACTION_USB_DEVICE_ATTACHED/DETACHED are SYSTEM
+            // broadcasts. RECEIVER_NOT_EXPORTED blocks them → BroadcastReceiver never fires
+            // → permission response never received → openCamera always rejects with
+            // "USB permission not granted". This was the root cause of the Sony A7 IV failure.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                getContext().registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+                getContext().registerReceiver(usbReceiver, filter, Context.RECEIVER_EXPORTED);
             } else {
                 getContext().registerReceiver(usbReceiver, filter);
             }
-            Log.i(TAG, "PTPCameraNativePlugin loaded — USB Host registered");
+            Log.i(TAG, "PTPCameraNativePlugin loaded — USB Host registered (RECEIVER_EXPORTED)");
         } catch (Exception e) {
             Log.e(TAG, "Failed to register USB receiver", e);
         }
@@ -253,19 +285,45 @@ public class PTPCameraNativePlugin extends Plugin {
             return;
         }
 
+        // v4.8.1: Block until the BroadcastReceiver fires with the user's response.
+        // Previous version resolved immediately → caller couldn't tell if permission
+        // was actually granted. Now we wait up to 30 seconds for the dialog response.
+        synchronized (permissionLock) {
+            permissionResponseReceived = false;
+            permissionGranted = false;
+            pendingPermissionDevice = device;
+        }
+
         try {
             PendingIntent pi = buildPendingIntent();
             usbManager.requestPermission(device, pi);
-            // Resolve optimistically — permission result arrives async via BroadcastReceiver.
-            // Caller should poll hasPermission or just proceed to openCamera (which will reject
-            // gracefully if permission is missing).
-            JSObject ret = new JSObject();
-            ret.put("granted", false);
-            ret.put("message", "Permission dialog shown — please approve, then call openCamera");
-            call.resolve(ret);
         } catch (Exception e) {
             call.reject("requestPermission failed: " + e.getMessage());
+            return;
         }
+
+        // Wait for BroadcastReceiver to fire (user taps Allow/Deny)
+        boolean granted = false;
+        synchronized (permissionLock) {
+            long deadline = System.currentTimeMillis() + 30000; // 30s timeout
+            while (!permissionResponseReceived && System.currentTimeMillis() < deadline) {
+                try {
+                    long wait = deadline - System.currentTimeMillis();
+                    permissionLock.wait(wait);
+                } catch (InterruptedException e) { break; }
+            }
+            granted = permissionGranted && permissionResponseReceived;
+            pendingPermissionDevice = null;
+        }
+
+        JSObject ret = new JSObject();
+        ret.put("granted", granted);
+        if (!granted) {
+            ret.put("message", permissionResponseReceived
+                ? "USB permission denied by user"
+                : "USB permission dialog timed out (30s)");
+        }
+        call.resolve(ret);
     }
 
     /**
@@ -301,15 +359,33 @@ public class PTPCameraNativePlugin extends Plugin {
             }
 
             if (!usbManager.hasPermission(device)) {
-                // Try to request permission synchronously-ish
+                // v4.8.1: Properly wait for permission response instead of sleep(1500).
+                // Uses same permissionLock synchronization as requestPermission.
+                synchronized (permissionLock) {
+                    permissionResponseReceived = false;
+                    permissionGranted = false;
+                    pendingPermissionDevice = device;
+                }
                 try {
                     PendingIntent pi = buildPendingIntent();
                     usbManager.requestPermission(device, pi);
                 } catch (Exception ignored) {}
-                // Give the user a moment to approve
-                try { Thread.sleep(1500); } catch (InterruptedException ignored) {}
+                synchronized (permissionLock) {
+                    long deadline = System.currentTimeMillis() + 30000;
+                    while (!permissionResponseReceived && System.currentTimeMillis() < deadline) {
+                        try {
+                            long wait = deadline - System.currentTimeMillis();
+                            permissionLock.wait(wait);
+                        } catch (InterruptedException e) { break; }
+                    }
+                }
                 if (!usbManager.hasPermission(device)) {
-                    call.reject("USB permission not granted for " + deviceId);
+                    call.reject(
+                        "USB permission not granted for " + deviceId + ". " +
+                        (permissionResponseReceived
+                            ? "User denied or dismissed the dialog."
+                            : "Permission dialog timed out (30s). Try again.")
+                    );
                     return;
                 }
             }
@@ -364,9 +440,23 @@ public class PTPCameraNativePlugin extends Plugin {
             // Send PTP OpenSession
             boolean ok = ptpOpenSession();
             if (!ok) {
-                call.reject("PTP OpenSession failed — DSLR may be in wrong USB mode");
+                // v4.8.1: Vendor-specific error guidance — Sony A7 IV requires PC Remote mode.
+                String hint = "";
+                if (device.getVendorId() == VENDOR_SONY) {
+                    hint = " Sony cameras require USB Connection = 'PC Remote' in the camera menu " +
+                           "(Setup → USB Connection → PC Remote). NOT Mass Storage or MTP. " +
+                           "Also enable 'PC Remote Function Setting → Still Img. Save Dest: PC Only' " +
+                           "so the JPEG is sent to the host instead of only the SD card.";
+                }
+                call.reject("PTP OpenSession failed — DSLR may be in wrong USB mode." + hint);
                 closeCameraInternal();
                 return;
+            }
+
+            // v4.8.1: Sony-specific setup — enable PC Remote subsystem before capture/live view.
+            // Without SetControlDeviceA(PC_REMOTE), Sony refuses capturePhoto and GetLiveViewImage.
+            if (device.getVendorId() == VENDOR_SONY) {
+                enableSonyPcRemote();
             }
 
             Log.i(TAG, "PTP session opened: " + describeDevice(device));
@@ -480,6 +570,7 @@ public class PTPCameraNativePlugin extends Plugin {
         try {
             int vendorId = (currentDevice != null) ? currentDevice.getVendorId() : 0;
             int liveViewOp = 0;
+            int[] liveViewParams = new int[0];
             if (vendorId == 1193) {       // Canon
                 liveViewOp = PTP_OC_CANON_GetLiveViewImage;
                 // First-time: enable live view (best effort, ignore errors if already on)
@@ -493,6 +584,20 @@ public class PTPCameraNativePlugin extends Plugin {
                 }
             } else if (vendorId == 1200) { // Nikon
                 liveViewOp = PTP_OC_NIKON_GetLiveViewImage;
+            } else if (vendorId == VENDOR_SONY) { // Sony Alpha (PC Remote mode)
+                // v4.8.1: Sony GetLiveViewImage (0x9201) — requires PC Remote subsystem
+                // enabled via SetControlDeviceA (done in openCamera).
+                liveViewOp = PTP_OC_SONY_GetLiveViewImage;
+                // First-time: also nudge SONY live view device A to enabled
+                if (!liveViewEnabled) {
+                    PtpResponse enableLv = sendOperationWithDataPhase(
+                        PTP_OC_SONY_SetControlDeviceA,
+                        new int[]{ SONY_DEV_LIVE_VIEW, 0x0100 },
+                        PHASE_NONE
+                    );
+                    if (enableLv.code == PTP_RC_OK) liveViewEnabled = true;
+                    else Log.w(TAG, "Sony SetControlDeviceA(LIVE_VIEW) returned 0x" + Integer.toHexString(enableLv.code));
+                }
             } else {
                 JSObject ret = new JSObject();
                 ret.put("ok", false);
@@ -502,26 +607,28 @@ public class PTPCameraNativePlugin extends Plugin {
                 return;
             }
 
-            PtpResponse r = sendOperationWithDataPhase(liveViewOp, new int[0], PHASE_RECEIVE);
+            PtpResponse r = sendOperationWithDataPhase(liveViewOp, liveViewParams, PHASE_RECEIVE);
             if (r.code != PTP_RC_OK || r.data == null || r.data.length < 8) {
                 JSObject ret = new JSObject();
                 ret.put("ok", false);
                 ret.put("supported", true);
                 ret.put("enabled", false);
-                ret.put("message", "Live view not enabled — turn on Live View on the DSLR");
+                ret.put("message", "Live view not enabled — turn on Live View on the DSLR"
+                    + (vendorId == VENDOR_SONY ? " (Sony: enable 'Live View Display' in camera menu)" : ""));
                 call.resolve(ret);
                 return;
             }
 
-            // Canon/Nikon live view payload: first few bytes are header (skip 8 bytes for Canon,
-            // 128 bytes for Nikon). Find JPEG SOI marker (FFD8) and slice from there.
+            // Canon/Nikon/Sony live view payload: header bytes followed by JPEG (FFD8...FFD9).
+            // Header size varies: Canon=8 bytes, Nikon=128 bytes, Sony=8-16 bytes.
+            // Find JPEG SOI marker (FFD8) and slice to EOI marker (FFD9).
             int soiIdx = findJpegSOI(r.data);
             int endIdx = findJpegEOI(r.data);
             if (soiIdx < 0 || endIdx < 0 || endIdx <= soiIdx) {
                 JSObject ret = new JSObject();
                 ret.put("ok", false);
                 ret.put("supported", true);
-                ret.put("message", "Live view data did not contain JPEG");
+                ret.put("message", "Live view data did not contain JPEG (got " + r.data.length + " bytes)");
                 call.resolve(ret);
                 return;
             }
@@ -539,6 +646,37 @@ public class PTPCameraNativePlugin extends Plugin {
         } catch (Exception e) {
             Log.e(TAG, "getLiveViewFrame failed", e);
             call.reject("getLiveViewFrame failed: " + e.getMessage());
+        }
+    }
+
+    /**
+     * v4.8.1: Sony-specific — enable PC Remote subsystem via SetControlDeviceA.
+     * Required before any capture/live view operation on Sony Alpha cameras
+     * (ILCE-7M4 / A7 IV, ILCE-7RM5, ILCE-1, etc.).
+     *
+     * Sends two vendor operations:
+     *   1. SetControlDeviceA(0x0200, 0x0100) — enable PC Remote mode
+     *   2. SetControlDeviceA(0x0201, 0x0100) — enable Live View (best-effort)
+     *
+     * Reference: libgphoto2 camlibs/ptp2/sony.c — sony_setup_pc_mode().
+     */
+    private void enableSonyPcRemote() {
+        try {
+            PtpResponse r1 = sendOperationWithDataPhase(
+                PTP_OC_SONY_SetControlDeviceA,
+                new int[]{ SONY_DEV_PC_REMOTE, 0x0100 },
+                PHASE_NONE
+            );
+            Log.i(TAG, "Sony SetControlDeviceA(PC_REMOTE): 0x" + Integer.toHexString(r1.code));
+            // Best-effort live view enable — ignore error if not supported
+            PtpResponse r2 = sendOperationWithDataPhase(
+                PTP_OC_SONY_SetControlDeviceA,
+                new int[]{ SONY_DEV_LIVE_VIEW, 0x0100 },
+                PHASE_NONE
+            );
+            Log.i(TAG, "Sony SetControlDeviceA(LIVE_VIEW): 0x" + Integer.toHexString(r2.code));
+        } catch (Exception e) {
+            Log.w(TAG, "Sony enablePcRemote failed (non-fatal): " + e.getMessage());
         }
     }
 
@@ -779,6 +917,21 @@ public class PTPCameraNativePlugin extends Plugin {
         // Device-level fallback (some older devices)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             if (device.getDeviceClass() == USB_CLASS_PTP) return true;
+        }
+        // v4.8.1: Vendor fallback for Sony Alpha (ILCE) in PC Remote mode.
+        // Sony A7 IV / A7R V / A1 / A9 III in PC Remote mode present themselves
+        // with USB class 6 (Image / PTP) — already covered above. But older Sony
+        // firmware sometimes reports class 0 (vendor-specific) at device level
+        // while the interface is still class 6. Catch via vendor ID.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            int vid = device.getVendorId();
+            if (vid == VENDOR_SONY) {
+                String pname = device.getProductName();
+                if (pname != null && (pname.contains("ILCE") || pname.contains("ILME")
+                    || pname.contains("DSLR-A") || pname.contains("SLT-A"))) {
+                    return true;
+                }
+            }
         }
         return false;
     }

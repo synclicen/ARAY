@@ -274,11 +274,14 @@ export function SettingsPage() {
                         alert(
                           'Tidak ada DSLR terdeteksi via PTP.\n\n' +
                           'Pastikan:\n' +
-                          '1. DSLR menyala (bukan mode viewfinder, mode Live View atau PTP/MTP)\n' +
-                          '2. Kabel USB data terhubung dari DSLR ke HP (bukan kabel power-only)\n' +
-                          '3. Di menu DSLR, set "USB Connection" = PTP atau "MTP & PTP"\n' +
+                          '1. DSLR menyala dan terhubung via kabel USB data (bukan power-only)\n' +
+                          '2. Set USB Connection di kamera:\n' +
+                          '   • Sony: PC Remote (Setup → USB Connection → PC Remote)\n' +
+                          '   • Canon: PTP / "MTP & PTP"\n' +
+                          '   • Nikon: PTP / "MTP & PTP"\n' +
+                          '3. Untuk Sony: matikan Wi-Fi/NFC agar USB PC Remote aktif\n' +
                           '4. Cabut device USB lain yang mungkin mengganggu enumerasi\n\n' +
-                          'Tip: beberapa DSLR Canon butuh set "Wi-Fi/NFC: Disable" supaya USB PTP jalan.'
+                          'Setelah ubah mode USB di kamera, cabut & colok kabel lalu scan ulang.'
                         )
                       } else {
                         const labels = cams.map((c, i) => `${i + 1}. ${c.label}`).join('\n')
@@ -342,8 +345,10 @@ export function SettingsPage() {
                   </div>
                 )}
                 <div className="text-xs text-silver-500 leading-relaxed mt-1">
-                  Tip DSLR: set koneksi USB ke <strong>PTP</strong> (bukan Mass Storage).
-                  Untuk Canon EOS: nonaktifkan Wi-Fi/NFC. Untuk Nikon: aktifkan "Live View" di kamera.
+                  <p><strong className="text-gold-300">Tip DSLR by brand:</strong></p>
+                  <p>• <strong>Sony</strong> (A7/A9/A1/ZV): Set USB Connection = <strong>PC Remote</strong> (bukan MTP/Mass Storage). Menu: Setup → USB Connection → PC Remote.</p>
+                  <p>• <strong>Canon EOS</strong>: disable Wi-Fi/NFC di menu.</p>
+                  <p>• <strong>Nikon</strong>: enable Live View di kamera.</p>
                 </div>
               </div>
             </SettingRow>

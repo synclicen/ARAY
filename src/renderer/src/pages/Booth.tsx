@@ -549,14 +549,25 @@ export function BoothPage() {
           }
         }
         if (!ptpOpenOk) {
+          // v4.8.1: Vendor-specific guidance — Sony A7 IV requires PC Remote USB mode.
+          const isSony = targetId.includes(':1356-')
+          const sonyHint = isSony
+            ? '\n\nUntuk Sony (A7/A9/A1/ZV):\n' +
+              '• Set USB Connection = "PC Remote" di kamera (Setup → USB Connection → PC Remote)\n' +
+              '• Bukan MTP / Mass Storage — itu tidak akan jalan!\n' +
+              '• Matikan Wi-Fi/NFC di kamera supaya USB PC Remote aktif\n' +
+              '• Set "PC Remote Function Setting → Still Img. Save Dest: PC Only"\n' +
+              '   agar foto terkirim ke HP, bukan hanya ke SD card'
+            : ''
           setError(
             `Tidak bisa membuka sesi PTP dengan DSLR.\n\n` +
             `Device: ${targetId}\n\n` +
             `Kemungkinan:\n` +
             `1. Permission USB belum di-allow — cabut & coba lagi, approve dialog.\n` +
             `2. DSLR sedang sibuk (image review tampil, AF hunting) — tutup overlay info.\n` +
-            `3. Aplikasi lain sedang pegang USB (Camera Connect, dll) — tutup dulu.\n` +
-            `4. DSLR di mode Mass Storage — ganti ke PTP / "MTP & PTP" di menu USB.`
+            `3. Aplikasi lain sedang pegang USB (Camera Connect, Imaging Edge) — tutup dulu.\n` +
+            `4. DSLR di mode Mass Storage — ganti ke PTP / "PC Remote" di menu USB.` +
+            sonyHint
           )
           setPhase('error')
           return false
