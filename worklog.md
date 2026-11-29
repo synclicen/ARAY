@@ -520,3 +520,104 @@ Stage Summary:
 - Backup via Share intent (Google Drive, WhatsApp, Email, dll)
 - UI jelas tentang storage location + cara backup
 - Electron behavior tetap utuh (tidak breaking change)
+
+---
+Task ID: direct-usb-dslr-ptp-v480
+Agent: main
+Task: Tambah opsi "Direct USB DSLR" di Settings — DSLR terhubung langsung via kabel USB (PTP protocol), tanpa capture card. Tidak boleh merusak sistem yang ada.
+
+Work Log:
+- User: "implementasikan secara sistematis sekarang, tapi ingat bahwa kita tidak
+  merusak sistem yang sudah ada. kita hanya mengembangkan, maka pastikan bahwa
+  pilihan 'Direct USB DSLR' pada Setting. Kerjakan! kawal sampai berhasil."
+
+ARCHITECTURE — Additive only, no breaking changes:
+- New `camera_source` field: 'builtin' (default, existing flow) | 'uvc_capture_card' | 'ptp_dslr'
+- Default 'builtin' preserves 100% of existing getUserMedia/UVC behavior
+- PTP path activated ONLY when user explicitly selects "Direct USB DSLR"
+- New plugin `PTPCameraNativePlugin` registered alongside UVC + Camera2Native plugins
+
+FILES MODIFIED (10) + FILES CREATED (2):
+
+1. Type definition — src/shared/types/index.ts:
+   - Add `camera_source?: 'builtin' | 'uvc_capture_card' | 'ptp_dslr'` to AraySettings
+
+2. Default settings (3 places):
+   - src/main/database/repositories/settings.ts → camera_source: 'builtin'
+   - electron/main.ts → camera_source: 'builtin'
+   - android-app/src/android-shim.ts → camera_source: 'builtin'
+
+3. Android native plugin — NEW FILE:
+   - android-app/android-patches/PTPCameraNativePlugin.java (640 lines)
+   - Uses Android USB Host API to talk PTP protocol (ISO 15740)
+   - Detects USB class 6 (Image) / subclass 1 / protocol 1 (PTP) devices
+   - Methods: initCamera, enumerateCameras, requestPermission, hasPermission,
+     openCamera, getDeviceInfo, capturePhoto, getLiveViewFrame, closeCamera
+   - PTP operations: OpenSession, GetDeviceInfo, InitiateCapture, GetObject
+   - Vendor live view: Canon EOS (0x9116/0x9120), Nikon (0x9201)
+   - JPEG SOI/EOI marker parsing for live view payload extraction
+
+4. USB device filter — android-app/android-patches/res/xml/device_filter.xml:
+   - Add PTP class entries: class=6 subclass=1 protocol=0 and protocol=1
+   - Add vendor IDs: Canon(1193), Nikon(1200), Sony(1356), Fuji(1227),
+     Olympus(1972), Pentax(2583), Ricoh(1482), Panasonic(1242), Leica(6790)
+
+5. MainActivity — android-app/android-patches/MainActivity.java:
+   - registerPlugin(PTPCameraNativePlugin.class) alongside existing plugins
+   - Plugin loads at app startup, USB receiver registered in load()
+
+6. Settings UI — src/renderer/src/pages/Settings.tsx:
+   - New "Camera source" dropdown (3 options: Built-in / USB Capture Card / Direct USB DSLR)
+   - When 'ptp_dslr' selected: show "Direct USB DSLR" SettingRow with scan button
+   - Scan: enumerateCameras() → list DSLRs → user picks → save camera_device_id
+   - Auto-opens PTP session, alerts user to open Booth tab
+   - Helpful diagnostic messages for common PTP issues
+
+7. Booth integration — src/renderer/src/pages/Booth.tsx:
+   - New refs: ptpActiveRef, ptpLiveViewTimerRef, ptpLiveViewActive state
+   - getPTPCameraNative() helper alongside getUVCCameraNative()
+   - startCamera: PTP routing BEFORE UVC path when camera_source='ptp_dslr'
+     → initCamera → requestPermission → openCamera (3 retries) → startLiveViewPoller
+   - startPtpLiveViewPoller: polls getLiveViewFrame() at 10fps, draws to canvas
+     Auto-exits if DSLR doesn't support live view → capture-only mode
+   - captureFrame: PTP path BEFORE UVC path
+     → PTPCameraNative.capturePhoto() → base64 JPEG → thumbnail via canvas
+   - stopCamera: close PTP session + clear live view interval
+   - switchCamera: block when PTP active (DSLR has no front/back)
+   - startRecording: block + inform user (PTP doesn't support video)
+   - visibilitychange handler: skip restart when PTP active
+   - Canvas visibility: shown when ptpLiveViewActive, hidden otherwise
+   - All existing UVC/getUserMedia paths preserved unchanged
+
+8. Electron-side provider — NEW FILE:
+   - src/main/camera/DirectDslrProvider.ts
+   - Stub provider (listCameras returns []) — Phase 2 will use libusb
+   - Throws helpful error if capture attempted on Electron
+
+9. Camera registry — src/main/camera/index.ts:
+   - Register 'builtin', 'uvc_capture_card', 'ptp_dslr' providers
+   - 'ptp_dslr' → DirectDslrProvider (stub on Electron)
+
+BACKWARD COMPAT VERIFICATION:
+- Default `camera_source: 'builtin'` → existing getUserMedia flow runs unchanged
+- Default `camera_source: 'builtin'` → existing UVC flow runs unchanged (camera_device_id still drives it)
+- All existing UVC guards (uvcActiveRef) preserved with PTP guards added alongside
+- All existing Settings UI (Camera dropdown, USB Capture Card row) preserved
+- New PTP UI only renders when user explicitly selects 'ptp_dslr'
+- No changes to IPC handlers, no changes to database schema, no changes to preload
+
+BUILD VERIFICATION:
+- `npm run typecheck` → PASS (0 errors)
+- `npm run build` → PASS (renderer 2032 modules, main 64KB, preload 4.8KB)
+- `node --check electron/main.js` → OK syntax valid
+- `node --check electron/preload.js` → OK syntax valid
+- Bundled output contains: camera_source (4 refs in renderer, 1 in main),
+  PTPCamera/ptp_dslr/getPTPCameraNative/ptpActiveRef/DirectDslrProvider (6 refs in renderer, 1 in main)
+
+Stage Summary:
+- Version bump 4.7.99 → 4.8.0
+- "Direct USB DSLR" option now appears in Settings → Camera source dropdown
+- Android: full implementation via PTPCameraNativePlugin (PTP over USB Host)
+- Electron/Windows: stub provider — users guided to use "USB Capture Card" instead
+- Zero breaking changes — existing 'builtin' default preserves 100% of prior behavior
+- Next: build APK + Windows installer (parallel builds via GitHub Actions)

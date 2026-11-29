@@ -173,6 +173,17 @@ export interface AraySettings {
   print_quality?: 'draft' | 'normal' | 'high'
   print_fit?: 'contain' | 'cover'  // how image fits paper
   /**
+   * v4.8.0: Camera source — selects which pipeline Booth uses for capture.
+   * - 'builtin'         = built-in webcam / getUserMedia (default — original behavior)
+   * - 'uvc_capture_card'= USB capture card via UVCCameraNative plugin (HDMI→USB capture)
+   * - 'ptp_dslr'        = Direct USB DSLR via PTP protocol (USB cable to camera, no capture card)
+   *
+   * BACKWARD COMPAT: defaults to 'builtin' so existing settings/users are unaffected.
+   * Existing camera_device_id + camera_facing logic still drives 'builtin' + 'uvc_capture_card'.
+   * When 'ptp_dslr' is selected, camera_device_id holds the PTP device id (USB vendor/product).
+   */
+  camera_source?: 'builtin' | 'uvc_capture_card' | 'ptp_dslr'
+  /**
    * Camera facing preference.
    * 'user' = front camera (default, selfie-style)
    * 'environment' = back camera

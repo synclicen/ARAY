@@ -307,6 +307,10 @@ const DEFAULT_SETTINGS = {
   print_orientation: 'portrait', print_quality: 'normal', print_fit: 'contain',
   camera_facing: 'user',
   camera_mirror: true,
+  // v4.8.0: camera source — 'builtin' (default), 'uvc_capture_card', 'ptp_dslr'
+  // 'builtin' preserves existing getUserMedia / UVC flow (no breaking change).
+  // 'ptp_dslr' activates PTPCameraNative plugin for direct USB DSLR access.
+  camera_source: 'builtin',
   // v4.7.7: Photo quality preset
   photo_quality: 'high',
   // v4.7.66: Photo fit mode for templates — 'fit' (contain) or 'fill' (cover)

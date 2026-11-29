@@ -1,0 +1,1071 @@
+     1→package com.aray.booth;
+     2→
+     3→import android.app.Activity;
+     4→import android.app.PendingIntent;
+     5→import android.content.BroadcastReceiver;
+     6→import android.content.Context;
+     7→import android.content.Intent;
+     8→import android.content.IntentFilter;
+     9→import android.graphics.SurfaceTexture;
+    10→import android.hardware.usb.UsbDevice;
+    11→import android.hardware.usb.UsbInterface;
+    12→import android.hardware.usb.UsbManager;
+    13→import android.os.Build;
+    14→import android.os.Handler;
+    15→import android.os.HandlerThread;
+    16→import android.os.Looper;
+    17→import android.util.Log;
+    18→import android.view.Surface;
+    19→import android.view.TextureView;
+    20→import android.view.View;
+    21→import android.view.ViewGroup;
+    22→import android.widget.FrameLayout;
+    23→import com.getcapacitor.JSObject;
+    24→import com.getcapacitor.Plugin;
+    25→import com.getcapacitor.PluginCall;
+    26→import com.getcapacitor.PluginMethod;
+    27→import com.getcapacitor.annotation.CapacitorPlugin;
+    28→import com.serenegiant.usb.UVCCamera;
+    29→import com.serenegiant.usb.IFrameCallback;
+    30→import com.serenegiant.usb.USBMonitor;
+    31→import org.json.JSONArray;
+    32→import org.json.JSONObject;
+    33→import java.nio.ByteBuffer;
+    34→import java.util.HashMap;
+    35→import java.util.Map;
+    36→
+    37→/**
+    38→ * ARAY UVC Camera Plugin — USB capture card support via UVC library.
+    39→ *
+    40→ * Port dari Saatiril-Andro UVCCameraManager.kt
+    41→ *
+    42→ * Uses org.uvccamera:lib for direct USB UVC device access.
+    43→ * This is the ONLY reliable way to access USB capture cards on Android.
+    44→ * Camera2 API cannot see all UVC devices — UVC library bypasses Camera2
+    45→ * and talks directly to USB device via USB Host API.
+    46→ *
+    47→ * Features:
+    48→ * 1. initCamera() — register USBMonitor for device attach/detach
+    49→ * 2. enumerateCameras() — list all connected UVC devices
+    50→ * 3. openCamera(deviceName) — open specific UVC device
+    51→ * 4. Preview via TextureView overlay (same as Saatiril-Andro)
+    52→ * 5. capturePhoto() — JPEG snapshot
+    53→ * 6. closeCamera() — release resources
+    54→ */
+    55→@CapacitorPlugin(name = "UVCCameraNative")
+    56→public class UVCCameraNativePlugin extends Plugin {
+    57→    private static final String TAG = "UVCCameraNative";
+    58→    private static final String ACTION_USB_PERMISSION = "com.aray.booth.USB_PERMISSION";
+    59→
+    60→    // Preview settings — same as Saatiril-Andro
+    61→    private static final int PREVIEW_WIDTH = 1280;
+    62→    private static final int PREVIEW_HEIGHT = 720;
+    63→    private static final int PREVIEW_MIN_FPS = 1;
+    64→    private static final int PREVIEW_MAX_FPS = 30;
+    65→    private static final int PREVIEW_FORMAT = UVCCamera.FRAME_FORMAT_MJPEG;
+    66→    private static final float BANDWIDTH_FACTOR = 1.0f;
+    67→
+    68→    // Known UVC Vendor IDs
+    69→    private static final int VENDOR_MACROSILICON = 0x345F;
+    70→    private static final int VENDOR_FUSHICAI = 0x0489;
+    71→    private static final int VENDOR_MAGEWELL = 0x0416;
+    72→
+    73→    // State
+    74→    private USBMonitor usbMonitor;
+    75→    private UVCCamera uvcCamera;
+    76→    private boolean isRegistered = false;
+    77→    private UsbDevice currentUsbDevice;
+    78→    private USBMonitor.UsbControlBlock currentCtrlBlock;
+    79→
+    80→    // Preview
+    81→    private AutoFitTextureView textureView;
+    82→    private FrameLayout textureContainer;
+    83→    private Surface previewSurface;
+    84→    // v4.7.53: Target aspect ratio for TextureView (width / height).
+    85→    // 0 = fill screen (MATCH_PARENT). Non-zero = constrain to ratio, centered.
+    86→    private float targetAspectRatio = 0f;
+    87→
+    88→    // Background thread
+    89→    private HandlerThread backgroundThread;
+    90→    private Handler backgroundHandler;
+    91→    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    92→
+    93→    // Capture
+    94→    private PluginCall pendingPhotoCallback;
+    95→
+    96→    // v4.7.64: Closing guard — prevents openCamera while closeUVCCamera is still
+    97→    // releasing USB handles. libuvccamera can't handle fast close/open cycle →
+    98→    // USB handle not released → native crash → kernel panic → phone restart.
+    99→    private volatile boolean isClosing = false;
+   100→    private volatile long lastCloseTime = 0;
+   101→    private static final long CLOSE_REOPEN_DELAY_MS = 1000;  // Min 1s between close and open
+   102→
+   103→    // v4.7.73: Capture lock — prevents concurrent getBitmap calls (capturePhoto +
+   104→    // getBrightness). Both lock SurfaceTexture → concurrent calls freeze preview.
+   105→    private volatile boolean isCapturing = false;
+   106→    private volatile float lastBrightness = 128;  // Default mid-range brightness
+   107→
+   108→    // v4.7.74: Continuous frame callback for brightness monitoring.
+   109→    // IFrameCallback reads frames directly from UVC camera (NV21 format) — does NOT
+   110→    // touch TextureView → no SurfaceTexture lock → preview stays live.
+   111→    // Frame callback runs on background thread, updates lastFrameBrightness atomically.
+   112→    private IFrameCallback brightnessFrameCallback;
+   113→    private volatile float lastFrameBrightness = 128;
+   114→    private volatile boolean brightnessCallbackActive = false;
+   115→
+   116→    // USB permission
+   117→    private BroadcastReceiver usbPermissionReceiver;
+   118→
+   119→    // Discovered devices
+   120→    // v4.7.59: Use ConcurrentHashMap instead of HashMap.
+   121→    // discoveredDevices is accessed from multiple threads:
+   122→    // - USBMonitor callbacks (onAttach/onDettach) on background thread
+   123→    // - enumerateCameras from JS bridge thread
+   124→    // - pollUsbDevices on mainHandler
+   125→    // HashMap with concurrent access → ConcurrentModificationException → native crash.
+   126→    // ConcurrentHashMap is thread-safe for iteration and modification.
+   127→    private final Map<String, UsbDevice> discoveredDevices = new java.util.concurrent.ConcurrentHashMap<>();
+   128→
+   129→    // Polling for Android 14+
+   130→    private Runnable usbPollingRunnable;
+   131→    private static final long USB_POLLING_INTERVAL_MS = 2000;
+   132→
+   133→    @Override
+   134→    public void load() {
+   135→        super.load();
+   136→        Log.i(TAG, "UVCCameraNative plugin loaded");
+   137→    }
+   138→
+   139→    /**
+   140→     * Initialize UVC camera system — register USBMonitor.
+   141→     */
+   142→    @PluginMethod
+   143→    public void initCamera(PluginCall call) {
+   144→        try {
+   145→            startBackgroundThread();
+   146→            registerUsbMonitor();
+   147→            JSObject ret = new JSObject();
+   148→            ret.put("success", true);
+   149→            call.resolve(ret);
+   150→        } catch (Exception e) {
+   151→            Log.e(TAG, "initCamera failed: " + e.getMessage(), e);
+   152→            call.reject("Init failed: " + e.getMessage());
+   153→        }
+   154→    }
+   155→
+   156→    private void startBackgroundThread() {
+   157→        if (backgroundThread != null && backgroundThread.isAlive()) return;
+   158→        backgroundThread = new HandlerThread("UVCameraBackground");
+   159→        backgroundThread.start();
+   160→        backgroundHandler = new Handler(backgroundThread.getLooper());
+   161→    }
+   162→
+   163→    private void stopBackgroundThread() {
+   164→        try {
+   165→            if (backgroundThread != null) {
+   166→                backgroundThread.quitSafely();
+   167→                backgroundThread.join(100);
+   168→            }
+   169→        } catch (Exception e) {}
+   170→        backgroundThread = null;
+   171→        backgroundHandler = null;
+   172→    }
+   173→
+   174→    // ═══════════════════════════════════════════════════════════════
+   175→    // USB Monitor — detect UVC device attach/detach
+   176→    // ═══════════════════════════════════════════════════════════════
+   177→
+   178→    private void registerUsbMonitor() {
+   179→        if (isRegistered) return;
+   180→
+   181→        try {
+   182→            usbMonitor = new USBMonitor(getContext(), new USBMonitor.OnDeviceConnectListener() {
+   183→                @Override
+   184→                public void onAttach(UsbDevice device) {
+   185→                    Log.i(TAG, "USB ATTACHED: " + device.getDeviceName() + " vid=0x" + Integer.toHexString(device.getVendorId()));
+   186→                    if (isUVCDevice(device)) {
+   187→                        Log.i(TAG, "★ UVC VIDEO DEVICE detected!");
+   188→                        discoveredDevices.put(device.getDeviceName(), device);
+   189→                        updateAvailableCameras();
+   190→                        requestUsbPermission(device);
+   191→                    }
+   192→                }
+   193→
+   194→                @Override
+   195→                public void onDisconnect(UsbDevice device, USBMonitor.UsbControlBlock ctrlBlock) {
+   196→                    Log.i(TAG, "USB DISCONNECTED: " + device.getDeviceName());
+   197→                    handleDeviceDisconnect(device);
+   198→                }
+   199→
+   200→                @Override
+   201→                public void onConnect(UsbDevice device, USBMonitor.UsbControlBlock ctrlBlock, boolean createNew) {
+   202→                    Log.i(TAG, "USB CONNECTED: " + device.getDeviceName());
+   203→                    currentUsbDevice = device;
+   204→                    currentCtrlBlock = ctrlBlock;
+   205→                    if (backgroundHandler != null) {
+   206→                        backgroundHandler.post(() -> openUVCCamera(device, ctrlBlock));
+   207→                    }
+   208→                }
+   209→
+   210→                @Override
+   211→                public void onDettach(UsbDevice device) {
+   212→                    Log.i(TAG, "USB DETACHED: " + device.getDeviceName());
+   213→                    discoveredDevices.remove(device.getDeviceName());
+   214→                    updateAvailableCameras();
+   215→                    handleDeviceDisconnect(device);
+   216→                }
+   217→
+   218→                @Override
+   219→                public void onCancel(UsbDevice device) {
+   220→                    Log.i(TAG, "USB permission CANCELLED for: " + device.getDeviceName());
+   221→                }
+   222→            });
+   223→
+   224→            usbMonitor.register();
+   225→            isRegistered = true;
+   226→            Log.i(TAG, "USBMonitor registered successfully");
+   227→
+   228→            registerUsbPermissionReceiver();
+   229→            enumerateConnectedDevices();
+   230→            startUsbPolling();
+   231→
+   232→        } catch (Exception e) {
+   233→            Log.e(TAG, "Failed to register USBMonitor: " + e.getMessage(), e);
+   234→        }
+   235→    }
+   236→
+   237→    private void enumerateConnectedDevices() {
+   238→        try {
+   239→            UsbManager usbManager = (UsbManager) getContext().getSystemService(Context.USB_SERVICE);
+   240→            if (usbManager == null) return;
+   241→
+   242→            for (UsbDevice device : usbManager.getDeviceList().values()) {
+   243→                Log.i(TAG, "Enumerating: " + device.getDeviceName() + " vid=0x" + Integer.toHexString(device.getVendorId()));
+   244→                if (isUVCDevice(device)) {
+   245→                    Log.i(TAG, "★ Already-connected UVC device: " + device.getDeviceName());
+   246→                    discoveredDevices.put(device.getDeviceName(), device);
+   247→                    if (!usbManager.hasPermission(device)) {
+   248→                        requestUsbPermission(device);
+   249→                    }
+   250→                }
+   251→            }
+   252→            updateAvailableCameras();
+   253→        } catch (Exception e) {
+   254→            Log.e(TAG, "Device enumeration failed: " + e.getMessage());
+   255→        }
+   256→    }
+   257→
+   258→    // ═══════════════════════════════════════════════════════════════
+   259→    // Android 14+ USB polling fallback
+   260→    // ═══════════════════════════════════════════════════════════════
+   261→
+   262→    private void startUsbPolling() {
+   263→        stopUsbPolling();
+   264→        usbPollingRunnable = new Runnable() {
+   265→            @Override
+   266→            public void run() {
+   267→                try {
+   268→                    pollUsbDevices();
+   269→                } catch (Exception e) {
+   270→                    Log.e(TAG, "USB polling error: " + e.getMessage());
+   271→                }
+   272→                if (usbPollingRunnable != null) {
+   273→                    mainHandler.postDelayed(usbPollingRunnable, USB_POLLING_INTERVAL_MS);
+   274→                }
+   275→            }
+   276→        };
+   277→        mainHandler.postDelayed(usbPollingRunnable, USB_POLLING_INTERVAL_MS);
+   278→        Log.i(TAG, "USB polling fallback started");
+   279→    }
+   280→
+   281→    private void stopUsbPolling() {
+   282→        if (usbPollingRunnable != null) {
+   283→            mainHandler.removeCallbacks(usbPollingRunnable);
+   284→            usbPollingRunnable = null;
+   285→        }
+   286→    }
+   287→
+   288→    private void pollUsbDevices() {
+   289→        try {
+   290→            UsbManager usbManager = (UsbManager) getContext().getSystemService(Context.USB_SERVICE);
+   291→            if (usbManager == null) return;
+   292→
+   293→            boolean newDeviceFound = false;
+   294→            for (UsbDevice device : usbManager.getDeviceList().values()) {
+   295→                if (discoveredDevices.containsKey(device.getDeviceName())) continue;
+   296→                if (isUVCDevice(device)) {
+   297→                    Log.i(TAG, "★ Polling found NEW UVC device: " + device.getDeviceName());
+   298→                    discoveredDevices.put(device.getDeviceName(), device);
+   299→                    newDeviceFound = true;
+   300→                    if (!usbManager.hasPermission(device)) {
+   301→                        requestUsbPermission(device);
+   302→                    }
+   303→                }
+   304→            }
+   305→
+   306→            // Check disconnected
+   307→            for (String key : new java.util.ArrayList<>(discoveredDevices.keySet())) {
+   308→                if (!usbManager.getDeviceList().containsKey(key)) {
+   309→                    UsbDevice device = discoveredDevices.remove(key);
+   310→                    if (device != null) {
+   311→                        Log.i(TAG, "Polling detected USB DISCONNECT: " + device.getDeviceName());
+   312→                        handleDeviceDisconnect(device);
+   313→                        newDeviceFound = true;
+   314→                    }
+   315→                }
+   316→            }
+   317→
+   318→            if (newDeviceFound) updateAvailableCameras();
+   319→        } catch (Exception e) {
+   320→            Log.e(TAG, "USB polling failed: " + e.getMessage());
+   321→        }
+   322→    }
+   323→
+   324→    // ═══════════════════════════════════════════════════════════════
+   325→    // USB Permission
+   326→    // ═══════════════════════════════════════════════════════════════
+   327→
+   328→    private void registerUsbPermissionReceiver() {
+   329→        if (usbPermissionReceiver != null) return;
+   330→        usbPermissionReceiver = new BroadcastReceiver() {
+   331→            @Override
+   332→            public void onReceive(Context context, Intent intent) {
+   333→                if (ACTION_USB_PERMISSION.equals(intent.getAction())) {
+   334→                    UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+   335→                    boolean granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false);
+   336→                    Log.i(TAG, "USB permission result: " + device + " granted=" + granted);
+   337→                    if (granted && device != null) {
+   338→                        tryOpenUVCCameraDirect(device);
+   339→                    }
+   340→                }
+   341→            }
+   342→        };
+   343→        IntentFilter filter = new IntentFilter(ACTION_USB_PERMISSION);
+   344→        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+   345→            getContext().registerReceiver(usbPermissionReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+   346→        } else {
+   347→            getContext().registerReceiver(usbPermissionReceiver, filter);
+   348→        }
+   349→    }
+   350→
+   351→    private void requestUsbPermission(UsbDevice device) {
+   352→        try {
+   353→            UsbManager usbManager = (UsbManager) getContext().getSystemService(Context.USB_SERVICE);
+   354→            if (usbManager == null) return;
+   355→
+   356→            if (usbManager.hasPermission(device)) {
+   357→                tryOpenUVCCameraDirect(device);
+   358→                return;
+   359→            }
+   360→
+   361→            int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+   362→                ? PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
+   363→                : PendingIntent.FLAG_UPDATE_CURRENT;
+   364→
+   365→            Intent intent = new Intent(ACTION_USB_PERMISSION);
+   366→            intent.putExtra(UsbManager.EXTRA_DEVICE, device);
+   367→            PendingIntent pi = PendingIntent.getBroadcast(getContext(), device.getDeviceName().hashCode(), intent, flags);
+   368→            usbManager.requestPermission(device, pi);
+   369→            Log.i(TAG, "USB permission requested for " + device.getDeviceName());
+   370→        } catch (Exception e) {
+   371→            Log.e(TAG, "Failed to request USB permission: " + e.getMessage());
+   372→        }
+   373→    }
+   374→
+   375→    private void tryOpenUVCCameraDirect(UsbDevice device) {
+   376→        try {
+   377→            UsbManager usbManager = (UsbManager) getContext().getSystemService(Context.USB_SERVICE);
+   378→            if (usbManager == null || !usbManager.hasPermission(device)) return;
+   379→
+   380→            if (currentUsbDevice != null && currentUsbDevice.getDeviceName().equals(device.getDeviceName()) && uvcCamera != null) {
+   381→                Log.i(TAG, "Already connected to " + device.getDeviceName());
+   382→                return;
+   383→            }
+   384→
+   385→            if (usbMonitor != null && backgroundHandler != null) {
+   386→                backgroundHandler.post(() -> {
+   387→                    try {
+   388→                        usbMonitor.requestPermission(device);
+   389→                    } catch (Exception e) {
+   390→                        Log.e(TAG, "requestPermission failed: " + e.getMessage());
+   391→                    }
+   392→                });
+   393→            }
+   394→        } catch (Exception e) {
+   395→            Log.e(TAG, "tryOpenUVCCameraDirect error: " + e.getMessage());
+   396→        }
+   397→    }
+   398→
+   399→    // ═══════════════════════════════════════════════════════════════
+   400→    // UVC Device Detection
+   401→    // ═══════════════════════════════════════════════════════════════
+   402→
+   403→    private boolean isUVCDevice(UsbDevice device) {
+   404→        // Check by interface class (UVC = Video class 14 or 239 subclass 2)
+   405→        for (int i = 0; i < device.getInterfaceCount(); i++) {
+   406→            UsbInterface iface = device.getInterface(i);
+   407→            if (iface.getInterfaceClass() == 14 || iface.getInterfaceClass() == 239) {
+   408→                Log.i(TAG, "UVC detected by interface class: " + iface.getInterfaceClass());
+   409→                return true;
+   410→            }
+   411→        }
+   412→        // Check by known Vendor IDs
+   413→        int vid = device.getVendorId();
+   414→        if (vid == VENDOR_MACROSILICON || vid == VENDOR_FUSHICAI || vid == VENDOR_MAGEWELL) {
+   415→            Log.i(TAG, "UVC detected by VendorID: 0x" + Integer.toHexString(vid));
+   416→            return true;
+   417→        }
+   418→        // Heuristic: class 239 subclass 2
+   419→        for (int i = 0; i < device.getInterfaceCount(); i++) {
+   420→            UsbInterface iface = device.getInterface(i);
+   421→            if (iface.getInterfaceClass() == 239 && iface.getInterfaceSubclass() == 2) {
+   422→                Log.i(TAG, "UVC detected by class/subclass 239/2");
+   423→                return true;
+   424→            }
+   425→        }
+   426→        return false;
+   427→    }
+   428→
+   429→    private void updateAvailableCameras() {
+   430→        JSONArray camerasArray = new JSONArray();
+   431→        for (Map.Entry<String, UsbDevice> entry : discoveredDevices.entrySet()) {
+   432→            UsbDevice device = entry.getValue();
+   433→            int vid = device.getVendorId();
+   434→            String label;
+   435→            if (vid == VENDOR_MACROSILICON) label = "USB: MacroSilicon Capture (0x" + Integer.toHexString(vid) + ")";
+   436→            else if (vid == VENDOR_FUSHICAI) label = "USB: Fushicai Capture (0x" + Integer.toHexString(vid) + ")";
+   437→            else if (vid == VENDOR_MAGEWELL) label = "USB: Magewell Capture (0x" + Integer.toHexString(vid) + ")";
+   438→            else label = "USB: UVC Device (0x" + Integer.toHexString(vid) + ")";
+   439→
+   440→            try {
+   441→                JSONObject cam = new JSONObject();
+   442→                cam.put("id", entry.getKey());
+   443→                cam.put("label", label);
+   444→                cam.put("isExternal", true);
+   445→                camerasArray.put(cam);
+   446→            } catch (Exception e) {}
+   447→        }
+   448→
+   449→        JSObject ret = new JSObject();
+   450→        ret.put("cameras", camerasArray);
+   451→        notifyListeners("uvc:cameras", ret);
+   452→
+   453→        Log.i(TAG, "Available cameras: " + camerasArray.length());
+   454→    }
+   455→
+   456→    // ═══════════════════════════════════════════════════════════════
+   457→    // Enumerate cameras (called from JS)
+   458→    // ═══════════════════════════════════════════════════════════════
+   459→
+   460→    @PluginMethod
+   461→    public void enumerateCameras(PluginCall call) {
+   462→        JSONArray camerasArray = new JSONArray();
+   463→        // v4.7.59: Copy discoveredDevices to array FIRST, then iterate.
+   464→        // discoveredDevices can be modified concurrently by USBMonitor callbacks
+   465→        // (onAttach/onDettach on background thread). Iterating the map directly
+   466→        // causes ConcurrentModificationException → native crash → phone restart.
+   467→        Map.Entry<String, UsbDevice>[] entries;
+   468→        synchronized (discoveredDevices) {
+   469→            entries = discoveredDevices.entrySet().toArray(new Map.Entry[0]);
+   470→        }
+   471→        for (Map.Entry<String, UsbDevice> entry : entries) {
+   472→            UsbDevice device = entry.getValue();
+   473→            int vid = device.getVendorId();
+   474→            String label;
+   475→            if (vid == VENDOR_MACROSILICON) label = "USB: MacroSilicon Capture";
+   476→            else if (vid == VENDOR_FUSHICAI) label = "USB: Fushicai Capture";
+   477→            else if (vid == VENDOR_MAGEWELL) label = "USB: Magewell Capture";
+   478→            else label = "USB: UVC Device (0x" + Integer.toHexString(vid) + ")";
+   479→
+   480→            try {
+   481→                JSONObject cam = new JSONObject();
+   482→                cam.put("id", entry.getKey());
+   483→                cam.put("label", label);
+   484→                cam.put("isExternal", true);
+   485→                camerasArray.put(cam);
+   486→            } catch (Exception e) {}
+   487→        }
+   488→
+   489→        JSObject ret = new JSObject();
+   490→        ret.put("cameras", camerasArray);
+   491→        ret.put("count", camerasArray.length());
+   492→        call.resolve(ret);
+   493→    }
+   494→
+   495→    // ═══════════════════════════════════════════════════════════════
+   496→    // Open UVC Camera
+   497→    // ═══════════════════════════════════════════════════════════════
+   498→
+   499→    @PluginMethod
+   500→    public void openCamera(PluginCall call) {
+   501→        String deviceName = call.getString("deviceName", "");
+   502→
+   503→        if (deviceName.isEmpty()) {
+   504→            // Auto-select first available
+   505→            if (!discoveredDevices.isEmpty()) {
+   506→                deviceName = discoveredDevices.keySet().iterator().next();
+   507→            }
+   508→        }
+   509→
+   510→        if (deviceName.isEmpty()) {
+   511→            call.reject("No UVC camera available");
+   512→            return;
+   513→        }
+   514→
+   515→        UsbDevice device = discoveredDevices.get(deviceName);
+   516→        if (device == null) {
+   517→            call.reject("Device not found: " + deviceName);
+   518→            return;
+   519→        }
+   520→
+   521→        UsbManager usbManager = (UsbManager) getContext().getSystemService(Context.USB_SERVICE);
+   522→        if (usbManager == null) {
+   523→            call.reject("UsbManager not available");
+   524→            return;
+   525→        }
+   526→
+   527→        // v4.7.52: Permission flow — request if needed, then trigger onConnect async.
+   528→        // The JS side gets success immediately; the actual camera opening happens
+   529→        // asynchronously via onConnect → openUVCCamera() and is announced via the
+   530→        // "uvc:opened" event.
+   531→        //
+   532→        // Previously this rejected with "Requesting USB permission" which caused
+   533→        // the JS layer to fall through to getUserMedia (which can't see UVC devices
+   534→        // → OverconstrainedError).
+   535→        if (!usbManager.hasPermission(device)) {
+   536→            Log.i(TAG, "openCamera: requesting USB permission for " + deviceName);
+   537→            requestUsbPermission(device);
+   538→            // Resolve now — onConnect will fire after user grants permission.
+   539→            JSObject ret = new JSObject();
+   540→            ret.put("success", true);
+   541→            ret.put("deviceName", deviceName);
+   542→            ret.put("permissionRequested", true);
+   543→            call.resolve(ret);
+   544→            return;
+   545→        }
+   546→
+   547→        // Already have permission — trigger onConnect by calling requestPermission
+   548→        // (USBMonitor will immediately fire onConnect if device is already permitted).
+   549→        if (usbMonitor != null) {
+   550→            Log.i(TAG, "openCamera: already permitted, triggering onConnect for " + deviceName);
+   551→            try {
+   552→                usbMonitor.requestPermission(device);
+   553→            } catch (Exception e) {
+   554→                Log.w(TAG, "usbMonitor.requestPermission failed (already permitted): " + e.getMessage());
+   555→                // Fallback: try opening directly
+   556→                tryOpenUVCCameraDirect(device);
+   557→            }
+   558→        } else {
+   559→            Log.w(TAG, "openCamera: usbMonitor is null, trying direct open");
+   560→            tryOpenUVCCameraDirect(device);
+   561→        }
+   562→
+   563→        JSObject ret = new JSObject();
+   564→        ret.put("success", true);
+   565→        ret.put("deviceName", deviceName);
+   566→        call.resolve(ret);
+   567→    }
+   568→
+   569→    private void openUVCCamera(UsbDevice device, USBMonitor.UsbControlBlock ctrlBlock) {
+   570→        Log.i(TAG, "═══════════════════════════════════════════════════");
+   571→        Log.i(TAG, "openUVCCamera: " + device.getDeviceName());
+   572→        Log.i(TAG, "  VID=0x" + Integer.toHexString(device.getVendorId()) + " PID=0x" + Integer.toHexString(device.getProductId()));
+   573→        Log.i(TAG, "═══════════════════════════════════════════════════");
+   574→
+   575→        // v4.7.64: Check close/reopen delay — prevent crash from fast close/open cycle.
+   576→        // libuvccamera needs time to fully release USB handles after close().
+   577→        // If we open too soon, USB handle is still locked → native crash → phone restart.
+   578→        if (isClosing) {
+   579→            Log.w(TAG, "openUVCCamera BLOCKED — close in progress, skipping");
+   580→            return;
+   581→        }
+   582→        long timeSinceClose = System.currentTimeMillis() - lastCloseTime;
+   583→        if (lastCloseTime > 0 && timeSinceClose < CLOSE_REOPEN_DELAY_MS) {
+   584→            long waitMs = CLOSE_REOPEN_DELAY_MS - timeSinceClose;
+   585→            Log.w(TAG, "openUVCCamera DELAYED — only " + timeSinceClose + "ms since close, waiting " + waitMs + "ms");
+   586→            try { Thread.sleep(waitMs); } catch (InterruptedException e) { return; }
+   587→        }
+   588→
+   589→        closeUVCCamera();
+   590→
+   591→        try {
+   592→            UVCCamera camera = new UVCCamera();
+   593→            uvcCamera = camera;
+   594→
+   595→            // Step 1: Open camera
+   596→            camera.open(ctrlBlock);
+   597→            Log.i(TAG, "★ UVCCamera opened successfully");
+   598→
+   599→            // Step 2: Set preview size — MJPEG forced (MacroSilicon fix)
+   600→            try {
+   601→                Log.i(TAG, "★ Trying setPreviewSize(" + PREVIEW_WIDTH + "x" + PREVIEW_HEIGHT + ", MJPEG, bw=" + BANDWIDTH_FACTOR + ")");
+   602→                camera.setPreviewSize(PREVIEW_WIDTH, PREVIEW_HEIGHT, PREVIEW_MIN_FPS, PREVIEW_MAX_FPS, PREVIEW_FORMAT, BANDWIDTH_FACTOR);
+   603→                Log.i(TAG, "★ Preview size set: " + PREVIEW_WIDTH + "x" + PREVIEW_HEIGHT + " MJPEG");
+   604→            } catch (Exception e1) {
+   605→                Log.w(TAG, "1280x720 MJPEG bw failed: " + e1.getMessage() + ", trying without bw...");
+   606→                try {
+   607→                    camera.setPreviewSize(PREVIEW_WIDTH, PREVIEW_HEIGHT, PREVIEW_FORMAT);
+   608→                    Log.i(TAG, "★ Preview size set: " + PREVIEW_WIDTH + "x" + PREVIEW_HEIGHT + " MJPEG (no bw)");
+   609→                } catch (Exception e2) {
+   610→                    Log.w(TAG, "1280x720 failed: " + e2.getMessage() + ", trying 640x480...");
+   611→                    try {
+   612→                        camera.setPreviewSize(640, 480, PREVIEW_MIN_FPS, PREVIEW_MAX_FPS, UVCCamera.FRAME_FORMAT_MJPEG, BANDWIDTH_FACTOR);
+   613→                        Log.i(TAG, "★ Preview size set: 640x480 MJPEG");
+   614→                    } catch (Exception e3) {
+   615→                        Log.w(TAG, "640x480 bw failed: " + e3.getMessage() + ", trying 640x480 simple...");
+   616→                        try {
+   617→                            camera.setPreviewSize(640, 480, UVCCamera.FRAME_FORMAT_MJPEG);
+   618→                            Log.i(TAG, "★ Preview size set: 640x480 MJPEG (no bw)");
+   619→                        } catch (Exception e4) {
+   620→                            Log.e(TAG, "ALL preview size attempts failed! " + e4.getMessage());
+   621→                            closeUVCCamera();
+   622→                            return;
+   623→                        }
+   624→                    }
+   625→                }
+   626→            }
+   627→
+   628→            // Step 3: Setup preview surface (TextureView)
+   629→            // v4.7.63: ensureTextureView() posts TextureView creation to mainHandler (async).
+   630→            // So textureView is null immediately after ensureTextureView() returns.
+   631→            // Previous code checked 'if (textureView != null)' right after → always false
+   632→            // → setupPreviewSurface never called → preview never started → blank screen.
+   633→            // FIX: Always schedule setupPreviewSurface on mainHandler. It will run AFTER
+   634→            // ensureTextureView's post completes, so textureView will exist by then.
+   635→            // setupPreviewSurface already checks 'if (uvcCamera == null || textureView == null)'.
+   636→            ensureTextureView();
+   637→            mainHandler.post(() -> {
+   638→                // By now, ensureTextureView's post has run and textureView exists.
+   639→                // But check again in case it failed.
+   640→                if (textureView != null && uvcCamera != null) {
+   641→                    setupPreviewSurface();
+   642→                    // Also make container visible
+   643→                    showTextureView();
+   644→                } else {
+   645→                    Log.w(TAG, "TextureView or uvcCamera still null after post — retry in 200ms");
+   646→                    mainHandler.postDelayed(() -> {
+   647→                        if (textureView != null && uvcCamera != null) {
+   648→                            setupPreviewSurface();
+   649→                            showTextureView();
+   650→                        }
+   651→                    }, 200);
+   652→                }
+   653→            });
+   654→
+   655→            // Step 4: Set capture callback for photo
+   656→            // camera.setFrameCallback(mFrameCallback, UVCCamera.PIXEL_FORMAT_JPEG); // API TBD
+   657→
+   658→            // v4.7.75: REMOVED IFrameCallback for brightness — it was switching UVC
+   659→            // preview format from MJPEG to NV21, breaking the preview pipeline → black screen.
+   660→            // Hardware shutter detection now uses capturePhoto() on slow interval (JS side).
+   661→
+   662→            // Notify JS
+   663→            JSObject ret = new JSObject();
+   664→            ret.put("success", true);
+   665→            ret.put("deviceName", device.getDeviceName());
+   666→            notifyListeners("uvc:opened", ret);
+   667→
+   668→            Log.i(TAG, "★ UVC Camera fully opened and preview started");
+   669→
+   670→        } catch (Exception e) {
+   671→            Log.e(TAG, "openUVCCamera FAILED: " + e.getMessage(), e);
+   672→            closeUVCCamera();
+   673→            JSObject ret = new JSObject();
+   674→            ret.put("success", false);
+   675→            ret.put("error", e.getMessage());
+   676→            notifyListeners("uvc:error", ret);
+   677→        }
+   678→    }
+   679→
+   680→    // ═══════════════════════════════════════════════════════════════
+   681→    // Preview Surface — TextureView overlay
+   682→    // ═══════════════════════════════════════════════════════════════
+   683→
+   684→    private void ensureTextureView() {
+   685→        if (textureView != null) return;
+   686→
+   687→        try {
+   688→            Activity activity = getActivity();
+   689→            if (activity == null) return;
+   690→
+   691→            mainHandler.post(() -> {
+   692→                try {
+   693→                    ViewGroup rootView = (ViewGroup) activity.findViewById(android.R.id.content);
+   694→                    if (rootView == null) return;
+   695→
+   696→                    // v4.7.53: Container is MATCH_PARENT (fills screen).
+   697→                    // TextureView inside it is AutoFit — respects targetAspectRatio.
+   698→                    textureContainer = new FrameLayout(activity);
+   699→                    FrameLayout.LayoutParams containerParams = new FrameLayout.LayoutParams(
+   700→                        FrameLayout.LayoutParams.MATCH_PARENT,
+   701→                        FrameLayout.LayoutParams.MATCH_PARENT
+   702→                    );
+   703→                    textureContainer.setLayoutParams(containerParams);
+   704→
+   705→                    // v4.7.53: AutoFitTextureView measures itself based on targetAspectRatio.
+   706→                    // Gravity CENTER so it's centered within the container.
+   707→                    // v4.7.57: CRITICAL — apply stored targetAspectRatio to the AutoFitTextureView
+   708→                    // when it's created. Without this, AutoFitTextureView defaults to ratio=0 (fill
+   709→                    // parent) and ignores all setAspectRatio calls made before textureView existed.
+   710→                    // This was the root cause of "rasio tidak berfungsi ke live view".
+   711→                    textureView = new AutoFitTextureView(activity);
+   712→                    textureView.setAspectRatio(targetAspectRatio);  // Apply stored ratio!
+   713→                    FrameLayout.LayoutParams tvParams = new FrameLayout.LayoutParams(
+   714→                        FrameLayout.LayoutParams.MATCH_PARENT,
+   715→                        FrameLayout.LayoutParams.MATCH_PARENT,
+   716→                        android.view.Gravity.CENTER
+   717→                    );
+   718→                    textureView.setLayoutParams(tvParams);
+   719→                    textureContainer.addView(textureView);
+   720→
+   721→                    rootView.addView(textureContainer, 0);
+   722→                    Log.i(TAG, "TextureView overlay created (AutoFit, ratio=" + targetAspectRatio + ")");
+   723→                } catch (Exception e) {
+   724→                    Log.e(TAG, "ensureTextureView failed: " + e.getMessage(), e);
+   725→                }
+   726→            });
+   727→        } catch (Exception e) {
+   728→            Log.e(TAG, "ensureTextureView outer failed: " + e.getMessage());
+   729→        }
+   730→    }
+   731→
+   732→    private void setupPreviewSurface() {
+   733→        if (uvcCamera == null || textureView == null) return;
+   734→
+   735→        try {
+   736→            if (!textureView.isAvailable()) {
+   737→                textureView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+   738→                    @Override
+   739→                    public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
+   740→                        startPreviewWithSurface(surface);
+   741→                    }
+   742→                    @Override
+   743→                    public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {}
+   744→                    @Override
+   745→                    public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) { return true; }
+   746→                    @Override
+   747→                    public void onSurfaceTextureUpdated(SurfaceTexture surface) {}
+   748→                });
+   749→            } else {
+   750→                startPreviewWithSurface(textureView.getSurfaceTexture());
+   751→            }
+   752→        } catch (Exception e) {
+   753→            Log.e(TAG, "setupPreviewSurface failed: " + e.getMessage());
+   754→        }
+   755→    }
+   756→
+   757→    private void startPreviewWithSurface(SurfaceTexture surfaceTexture) {
+   758→        if (uvcCamera == null || surfaceTexture == null) return;
+   759→
+   760→        try {
+   761→            surfaceTexture.setDefaultBufferSize(PREVIEW_WIDTH, PREVIEW_HEIGHT);
+   762→            previewSurface = new Surface(surfaceTexture);
+   763→            uvcCamera.setPreviewDisplay(previewSurface);
+   764→            uvcCamera.startPreview();
+   765→            Log.i(TAG, "★ UVC Preview started on TextureView");
+   766→        } catch (Exception e) {
+   767→            Log.e(TAG, "startPreviewWithSurface failed: " + e.getMessage(), e);
+   768→        }
+   769→    }
+   770→
+   771→    private void showTextureView() {
+   772→        mainHandler.post(() -> {
+   773→            if (textureContainer != null) {
+   774→                textureContainer.setVisibility(View.VISIBLE);
+   775→            }
+   776→        });
+   777→    }
+   778→
+   779→    private void hideTextureView() {
+   780→        mainHandler.post(() -> {
+   781→            if (textureContainer != null) {
+   782→                textureContainer.setVisibility(View.GONE);
+   783→            }
+   784→        });
+   785→    }
+   786→
+   787→    // ═══════════════════════════════════════════════════════════════
+   788→    // Photo Capture
+   789→    // ═══════════════════════════════════════════════════════════════
+   790→
+   791→    // v4.7.47: IFrameCallback TBD — API mungkin berbeda di v0.0.13
+   792→    // private final IFrameCallback mFrameCallback = new IFrameCallback() {
+   793→    //     @Override
+   794→    //     public void onFrame(ByteBuffer frame) {}
+   795→    // };
+   796→
+   797→    @PluginMethod
+   798→    public void capturePhoto(PluginCall call) {
+   799→        if (uvcCamera == null || textureView == null) {
+   800→            call.reject("UVC camera not opened");
+   801→            return;
+   802→        }
+   803→
+   804→        // v4.7.59: Check textureView.isAvailable()
+   805→        if (!textureView.isAvailable()) {
+   806→            call.reject("TextureView not ready");
+   807→            return;
+   808→        }
+   809→
+   810→        // v4.7.73: Wait if getBrightness is in progress — prevent concurrent getBitmap
+   811→        // (both lock SurfaceTexture → preview freeze/black screen)
+   812→        while (isCapturing) {
+   813→            try { Thread.sleep(5); } catch (Exception e) { break; }
+   814→        }
+   815→        isCapturing = true;
+   816→
+   817→        android.graphics.Bitmap bitmap = null;
+   818→        try {
+   819→            bitmap = textureView.getBitmap();
+   820→            if (bitmap == null) {
+   821→                call.reject("Failed to capture bitmap from TextureView");
+   822→                return;
+   823→            }
+   824→            // v4.7.59: Check bitmap not recycled (concurrent recycle could happen)
+   825→            if (bitmap.isRecycled()) {
+   826→                call.reject("Bitmap already recycled");
+   827→                return;
+   828→            }
+   829→
+   830→            java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+   831→            try {
+   832→                bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, baos);
+   833→                byte[] bytes = baos.toByteArray();
+   834→                String base64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP);
+   835→
+   836→                JSObject ret = new JSObject();
+   837→                ret.put("success", true);
+   838→                ret.put("base64", base64);
+   839→                ret.put("width", bitmap.getWidth());
+   840→                ret.put("height", bitmap.getHeight());
+   841→                call.resolve(ret);
+   842→            } finally {
+   843→                try { baos.close(); } catch (Exception e) {}
+   844→            }
+   845→        } catch (Exception e) {
+   846→            Log.e(TAG, "capturePhoto failed: " + e.getMessage(), e);
+   847→            call.reject("Capture failed: " + e.getMessage());
+   848→        } finally {
+   849→            // v4.7.56: CRITICAL — recycle Bitmap to prevent native OOM.
+   850→            if (bitmap != null && !bitmap.isRecycled()) {
+   851→                try { bitmap.recycle(); } catch (Exception e) {}
+   852→            }
+   853→            // v4.7.73: Release capture lock
+   854→            isCapturing = false;
+   855→        }
+   856→    }
+   857→
+   858→    // ═══════════════════════════════════════════════════════════════
+   859→    // v4.7.72: Fast Brightness Detection
+   860→    // For DSLR hardware shutter detection — reads TextureView pixels directly
+   861→    // without JPEG compression or base64 encoding. Returns average brightness
+   862→    // of center region. ~10x faster than capturePhoto().
+   863→    // ═══════════════════════════════════════════════════════════════
+   864→
+   865→    @PluginMethod
+   866→    public void getBrightness(PluginCall call) {
+   867→        // v4.7.75: Simplified — just return cached value. No getBitmap, no IFrameCallback.
+   868→        // Hardware shutter detection in JS uses capturePhoto() instead (proven working).
+   869→        JSObject ret = new JSObject();
+   870→        ret.put("brightness", lastBrightness);
+   871→        call.resolve(ret);
+   872→    }
+   873→
+   874→    // ═══════════════════════════════════════════════════════════════
+   875→    // Close / Cleanup
+   876→    // ═══════════════════════════════════════════════════════════════
+   877→
+   878→    private void closeUVCCamera() {
+   879→        // v4.7.64: Set closing flag to prevent immediate reopen
+   880→        isClosing = true;
+   881→        try {
+   882→            if (uvcCamera != null) {
+   883→                uvcCamera.stopPreview();
+   884→                uvcCamera.close();
+   885→                uvcCamera = null;
+   886→            }
+   887→        } catch (Exception e) {
+   888→            Log.w(TAG, "closeUVCCamera error: " + e.getMessage());
+   889→        }
+   890→        if (previewSurface != null) {
+   891→            previewSurface.release();
+   892→            previewSurface = null;
+   893→        }
+   894→        // v4.7.59: Revert v1.0.81 change — keep hideTextureView here.
+   895→        hideTextureView();
+   896→        // v4.7.64: Record close time + clear closing flag after delay
+   897→        lastCloseTime = System.currentTimeMillis();
+   898→        isClosing = false;
+   899→        Log.i(TAG, "closeUVCCamera complete — reopen allowed after " + CLOSE_REOPEN_DELAY_MS + "ms");
+   900→    }
+   901→
+   902→    private void handleDeviceDisconnect(UsbDevice device) {
+   903→        if (currentUsbDevice != null && currentUsbDevice.getDeviceName().equals(device.getDeviceName())) {
+   904→            closeUVCCamera();
+   905→            // v4.7.58: Clear these so next openCamera re-initializes properly
+   906→            currentUsbDevice = null;
+   907→            currentCtrlBlock = null;
+   908→            notifyListeners("uvc:disconnected", new JSObject());
+   909→        }
+   910→    }
+   911→
+   912→    @PluginMethod
+   913→    public void closeCamera(PluginCall call) {
+   914→        closeUVCCamera();
+   915→        currentUsbDevice = null;
+   916→        currentCtrlBlock = null;
+   917→        if (call != null) call.resolve();
+   918→    }
+   919→
+   920→    @PluginMethod
+   921→    public void showPreview(PluginCall call) {
+   922→        showTextureView();
+   923→        call.resolve();
+   924→    }
+   925→
+   926→    @PluginMethod
+   927→    public void hidePreview(PluginCall call) {
+   928→        hideTextureView();
+   929→        call.resolve();
+   930→    }
+   931→
+   932→    // v4.7.53: Set target aspect ratio for TextureView.
+   933→    // JS calls this with { width, height } (e.g. 9, 16 for portrait 9:16).
+   934→    // The AutoFitTextureView will constrain itself to that ratio, centered on screen.
+   935→    // This prevents the UVC preview from stretching/exceeding the screen when the
+   936→    // camera's native 16:9 output doesn't match the user's selected aspect ratio.
+   937→    // v4.7.57: targetAspectRatio is stored as a field, so even if textureView is
+   938→    // null when this is called (async creation), the ratio will be applied when
+   939→    // ensureTextureView creates the AutoFitTextureView.
+   940→    @PluginMethod
+   941→    public void setAspectRatio(PluginCall call) {
+   942→        int w = call.getInt("width", 0);
+   943→        int h = call.getInt("height", 0);
+   944→        if (w > 0 && h > 0) {
+   945→            targetAspectRatio = (float) w / (float) h;
+   946→        } else {
+   947→            targetAspectRatio = 0f;  // fill screen
+   948→        }
+   949→        Log.i(TAG, "setAspectRatio: " + w + "x" + h + " → ratio=" + targetAspectRatio + " (textureView exists: " + (textureView != null) + ")");
+   950→
+   951→        // Apply to existing TextureView (if created). If not yet created,
+   952→        // targetAspectRatio is already stored and will be applied in ensureTextureView.
+   953→        mainHandler.post(() -> {
+   954→            if (textureView != null) {
+   955→                textureView.setAspectRatio(targetAspectRatio);
+   956→                // v4.7.57: Force both requestLayout AND invalidate to ensure
+   957→                // onMeasure is called again with the new ratio.
+   958→                textureView.requestLayout();
+   959→                textureView.invalidate();
+   960→            }
+   961→            if (textureContainer != null) {
+   962→                textureContainer.requestLayout();
+   963→            }
+   964→        });
+   965→
+   966→        JSObject ret = new JSObject();
+   967→        ret.put("success", true);
+   968→        ret.put("ratio", targetAspectRatio);
+   969→        ret.put("textureViewExists", textureView != null);
+   970→        call.resolve(ret);
+   971→    }
+   972→
+   973→    @Override
+   974→    protected void handleOnDestroy() {
+   975→        closeUVCCamera();
+   976→        stopUsbPolling();
+   977→        try {
+   978→            if (usbMonitor != null) {
+   979→                usbMonitor.unregister();
+   980→                usbMonitor = null;
+   981→            }
+   982→        } catch (Exception e) {}
+   983→        if (usbPermissionReceiver != null) {
+   984→            try { getContext().unregisterReceiver(usbPermissionReceiver); } catch (Exception e) {}
+   985→            usbPermissionReceiver = null;
+   986→        }
+   987→        // Remove TextureView
+   988→        try {
+   989→            Activity activity = getActivity();
+   990→            if (activity != null && textureContainer != null) {
+   991→                mainHandler.post(() -> {
+   992→                    try {
+   993→                        ViewGroup rootView = (ViewGroup) activity.findViewById(android.R.id.content);
+   994→                        if (rootView != null && textureContainer != null) {
+   995→                            rootView.removeView(textureContainer);
+   996→                        }
+   997→                    } catch (Exception e) {}
+   998→                });
+   999→            }
+  1000→        } catch (Exception e) {}
+  1001→        textureView = null;
+  1002→        textureContainer = null;
+  1003→        stopBackgroundThread();
+  1004→        super.handleOnDestroy();
+  1005→    }
+  1006→}
+  1007→
+  1008→/**
+  1009→ * v4.7.53: AutoFitTextureView — TextureView that respects a target aspect ratio.
+  1010→ *
+  1011→ * Standard TextureView with MATCH_PARENT stretches the camera preview to fill
+  1012→ * the entire screen. For UVC cameras (native 1280x720 = 16:9) on a portrait
+  1013→ * phone screen (9:16), this distorts the preview or makes it exceed the screen.
+  1014→ *
+  1015→ * AutoFitTextureView overrides onMeasure to constrain itself to the target
+  1016→ * aspect ratio (width / height). The view is centered within its parent
+  1017→ * (FrameLayout with Gravity.CENTER), so letterboxing/pillarboxing appears
+  1018→ * as transparent margins — letting the WebView background show through.
+  1019→ *
+  1020→ * Port dari Android Camera2 API sample code (AutoFitTextureView.java).
+  1021→ */
+  1022→class AutoFitTextureView extends TextureView {
+  1023→    private float aspectRatio = 0f;  // width / height, 0 = fill parent
+  1024→
+  1025→    public AutoFitTextureView(Context context) {
+  1026→        super(context);
+  1027→    }
+  1028→
+  1029→    /**
+  1030→     * Set target aspect ratio (width / height).
+  1031→     * 0 = fill parent (MATCH_PARENT behavior).
+  1032→     * Non-zero = constrain to ratio, centered.
+  1033→     */
+  1034→    public void setAspectRatio(float ratio) {
+  1035→        if (ratio < 0) ratio = 0;
+  1036→        if (this.aspectRatio != ratio) {
+  1037→            this.aspectRatio = ratio;
+  1038→            requestLayout();
+  1039→        }
+  1040→    }
+  1041→
+  1042→    @Override
+  1043→    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+  1044→        int parentWidth = MeasureSpec.getSize(widthMeasureSpec);
+  1045→        int parentHeight = MeasureSpec.getSize(heightMeasureSpec);
+  1046→
+  1047→        if (aspectRatio <= 0 || parentWidth <= 0 || parentHeight <= 0) {
+  1048→            // No ratio constraint — fill parent
+  1049→            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+  1050→            return;
+  1051→        }
+  1052→
+  1053→        // Calculate child dimensions that fit within parent while respecting aspectRatio.
+  1054→        // ratio = childWidth / childHeight
+  1055→        int childWidth, childHeight;
+  1056→
+  1057→        float parentRatio = (float) parentWidth / (float) parentHeight;
+  1058→        if (parentRatio > aspectRatio) {
+  1059→            // Parent is wider than target → constrain by height, crop/pillarbox width
+  1060→            childHeight = parentHeight;
+  1061→            childWidth = Math.round(childHeight * aspectRatio);
+  1062→        } else {
+  1063→            // Parent is taller than target → constrain by width, crop/letterbox height
+  1064→            childWidth = parentWidth;
+  1065→            childHeight = Math.round(childWidth / aspectRatio);
+  1066→        }
+  1067→
+  1068→        setMeasuredDimension(childWidth, childHeight);
+  1069→    }
+  1070→}
+  1071→

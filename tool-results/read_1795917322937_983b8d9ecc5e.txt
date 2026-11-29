@@ -1,0 +1,904 @@
+     1→     1→import { useState, useEffect, useCallback } from 'react'
+     2→     2→import {
+     3→     3→  Folder,
+     4→     4→  Save,
+     5→     5→  Camera,
+     6→     6→  Clock,
+     7→     7→  Hash,
+     8→     8→  Cloud,
+     9→     9→  Shield,
+    10→    10→  AlertTriangle,
+    11→    11→  HardDrive,
+    12→    12→  Share2,
+    13→    13→  Link,
+    14→    14→  Video,
+    15→    15→  Printer,
+    16→    16→  SwitchCamera,
+    17→    17→  FlipHorizontal
+    18→    18→} from 'lucide-react'
+    19→    19→import { ArayCard, ArayButton, ArayBadge, ArayProgress } from '../components/ui'
+    20→    20→import { useSettingsStore } from '../stores/settings'
+    21→    21→import { VIDEO_TEMPLATES } from '../services/video-templates'
+    22→    22→
+    23→    23→export function SettingsPage() {
+    24→    24→  const { settings, storageInfo, updateSettings, setStoragePath, loadStorageInfo, loadSettings } = useSettingsStore()
+    25→    25→  const [busy, setBusy] = useState(false)
+    26→    26→
+    27→    27→  // v4.7.50: Track discovered USB cameras so they appear in the camera <select> dropdown.
+    28→    28→  // BUGFIX: previously, scan + select saved settings.camera_device_id but the dropdown
+    29→    29→  // only had Front/Back <option>s — so the user's selection was invisible.
+    30→    30→  const [usbCameras, setUsbCameras] = useState<Array<{ id: string; label: string }>>([])
+    31→    31→  const [scanning, setScanning] = useState(false)
+    32→    32→
+    33→    33→  const refreshUsbCameras = useCallback(async () => {
+    34→    34→    const cap = (window as any).Capacitor
+    35→    35→    if (!cap?.Plugins?.UVCCameraNative) return
+    36→    36→    try {
+    37→    37→      // Ensure USBMonitor registered
+    38→    38→      try { await cap.Plugins.UVCCameraNative.initCamera({}) } catch (e) {}
+    39→    39→      // Give USB stack a moment to enumerate attached devices
+    40→    40→      await new Promise(r => setTimeout(r, 800))
+    41→    41→      const result = await cap.Plugins.UVCCameraNative.enumerateCameras()
+    42→    42→      const cams: Array<{ id: string; label: string }> = (result.cameras || []).map((c: any) => ({
+    43→    43→        id: String(c.id ?? c.deviceName ?? ''),
+    44→    44→        label: String(c.label ?? c.id ?? 'USB Camera')
+    45→    45→      }))
+    46→    46→      setUsbCameras(cams)
+    47→    47→      console.log('[Settings] USB cameras refreshed:', cams.length, cams)
+    48→    48→    } catch (e) {
+    49→    49→      console.warn('[Settings] refreshUsbCameras failed:', e)
+    50→    50→    }
+    51→    51→  }, [])
+    52→    52→
+    53→    53→  // Auto-enumerate on mount so a previously-selected USB camera re-appears in dropdown
+    54→    54→  useEffect(() => {
+    55→    55→    if ((window as any).aray?.isAndroid) {
+    56→    56→      refreshUsbCameras()
+    57→    57→    }
+    58→    58→  }, [refreshUsbCameras])
+    59→    59→
+    60→    60→  if (!settings) return null
+    61→    61→
+    62→    62→  const chooseFolder = async () => {
+    63→    63→    setBusy(true)
+    64→    64→    try {
+    65→    65→      // v4.7.5: Android — SAF folder picker untuk pilih folder penyimpanan LOKAL
+    66→    66→      if ((window as any).aray?.isAndroid) {
+    67→    67→        const result = await window.aray.storage.chooseFolder()
+    68→    68→        const data: any = (result as any).data || result
+    69→    69→        if (data && !data.canceled && data.path) {
+    70→    70→          alert('Folder penyimpanan lokal berhasil dipilih!\n\nFoto akan disimpan di folder ini.\n\nUntuk auto-upload ke Google Drive, buka Sync Center → Connect.')
+    71→    71→          await loadStorageInfo()
+    72→    72→          await loadSettings()
+    73→    73→        } else if (data?.canceled) {
+    74→    74→          // User cancel — silent
+    75→    75→        }
+    76→    76→        return
+    77→    77→      }
+    78→    78→      // Electron — pakai native dialog
+    79→    79→      const result = await window.aray.storage.chooseFolder()
+    80→    80→      const data: any = (result as any).data || result
+    81→    81→      if (data && !data.canceled && data.path) {
+    82→    82→        await setStoragePath(data.path)
+    83→    83→      }
+    84→    84→    } catch (e: any) {
+    85→    85→      alert('Gagal memilih folder: ' + (e?.message || e))
+    86→    86→    } finally {
+    87→    87→      setBusy(false)
+    88→    88→    }
+    89→    89→  }
+    90→    90→
+    91→    91→  return (
+    92→    92→    <div className="page-padding space-y-6 max-w-4xl">
+    93→    93→      <div>
+    94→    94→        <h1 className="text-3xl font-bold mb-1 aray-gradient-text">Settings</h1>
+    95→    95→        <p className="text-silver-400 text-sm">
+    96→    96→          Configure ARAY your way. <span className="italic">One more?</span>
+    97→    97→        </p>
+    98→    98→      </div>
+    99→    99→
+   100→   100→      {/* Storage */}
+   101→   101→      <ArayCard className="p-6">
+   102→   102→        <div className="flex items-center gap-2 mb-4">
+   103→   103→          <HardDrive className="w-5 h-5 text-purple-haze-300" />
+   104→   104→          <h3 className="font-semibold">Local Storage</h3>
+   105→   105→        </div>
+   106→   106→        <div className="bg-purple-haze-950/40 border border-purple-haze-500/20 rounded-xl p-4 mb-4">
+   107→   107→          <div className="text-xs text-silver-500 uppercase tracking-wide mb-1">Storage path</div>
+   108→   108→          <div className="font-mono text-purple-haze-100 break-all">{settings.storage_path}</div>
+   109→   109→        </div>
+   110→   110→        {storageInfo && (
+   111→   111→          <div className="mb-4">
+   112→   112→            <div className="flex items-center justify-between mb-2">
+   113→   113→              <span className="text-sm text-silver-300">
+   114→   114→                {formatBytes(storageInfo.free_bytes)} free of {formatBytes(storageInfo.total_bytes)}
+   115→   115→              </span>
+   116→   116→              <ArayBadge variant={storageInfo.critical ? 'danger' : storageInfo.warning ? 'warning' : 'success'}>
+   117→   117→                {storageInfo.critical ? 'Critical' : storageInfo.warning ? 'Warning' : 'Healthy'}
+   118→   118→              </ArayBadge>
+   119→   119→            </div>
+   120→   120→            <ArayProgress
+   121→   121→              value={storageInfo.used_percent}
+   122→   122→              variant={storageInfo.critical ? 'gold' : 'purple'}
+   123→   123→            />
+   124→   124→          </div>
+   125→   125→        )}
+   126→   126→        <div className="flex items-center gap-3 flex-wrap">
+   127→   127→          {/* v4.7.3: Android — "Change folder" sekarang ACTUALLY works via SAF picker.
+   128→   128→              User tap → system folder picker → pilih folder Google Drive →
+   129→   129→              URI persisted → auto-upload aktif. */}
+   130→   130→          <ArayButton variant="silver" icon={<Folder className="w-4 h-4" />} onClick={chooseFolder} loading={busy}>
+   131→   131→            Change folder
+   132→   132→          </ArayButton>
+   133→   133→          <ArayButton variant="ghost" onClick={loadStorageInfo}>
+   134→   134→            Refresh
+   135→   135→          </ArayButton>
+   136→   136→          {(window as any).aray?.isAndroid && (
+   137→   137→            <ArayButton variant="gold" icon={<Folder className="w-4 h-4" />} onClick={async () => {
+   138→   138→              const result = await window.aray.storage.openFolder()
+   139→   139→              if (!result.success) {
+   140→   140→                alert('Tidak bisa membuka folder otomatis. Manual: buka app Files → Documents → ARAY')
+   141→   141→              }
+   142→   142→            }}>
+   143→   143→              Open in Files app
+   144→   144→            </ArayButton>
+   145→   145→          )}
+   146→   146→        </div>
+   147→   147→
+   148→   148→        {/* v4.7.0: Android info card — explain storage location */}
+   149→   149→        {(window as any).aray?.isAndroid && (
+   150→   150→          <div className="mt-4 p-3 rounded-xl bg-purple-haze-500/10 border border-purple-haze-500/30 text-sm">
+   151→   151→            <p className="text-purple-haze-100 font-medium mb-1">Penyimpanan Android</p>
+   152→   152→            <p className="text-silver-400 text-xs leading-relaxed">
+   153→   153→              Foto disimpan di <code className="text-gold-300">Internal Storage → Documents → ARAY</code>.
+   154→   154→              Folder ini <strong>publik</strong> — bisa diakses via app "Files" atau "File Manager" bawaan Android.
+   155→   155→              Untuk backup: tap "Open in Files app", lalu select all → share ke Google Drive, WhatsApp, atau copy ke PC.
+   156→   156→            </p>
+   157→   157→          </div>
+   158→   158→        )}
+   159→   159→      </ArayCard>
+   160→   160→
+   161→   161→      {/* ─── PHOTO SETTINGS ─── */}
+   162→   162→      <ArayCard className="p-6">
+   163→   163→        <div className="flex items-center gap-2 mb-4">
+   164→   164→          <Camera className="w-5 h-5 text-gold-300" />
+   165→   165→          <h3 className="font-semibold">Photo Booth Settings</h3>
+   166→   166→        </div>
+   167→   167→        <div className="space-y-4">
+   168→   168→          {/* v4.7.46: Camera selector — Front, Back, + USB cameras via Camera2Native */}
+   169→   169→          <SettingRow
+   170→   170→            icon={<SwitchCamera className="w-4 h-4" />}
+   171→   171→            label="Camera"
+   172→   172→            hint="Front, back, atau USB capture card"
+   173→   173→          >
+   174→   174→            <select
+   175→   175→              className="aray-input w-full sm:w-auto sm:max-w-[280px]"
+   176→   176→              value={settings.camera_device_id || settings.camera_facing || 'user'}
+   177→   177→              onChange={async (e) => {
+   178→   178→                const val = e.target.value
+   179→   179→                if (val === 'user' || val === 'environment') {
+   180→   180→                  // Built-in camera
+   181→   181→                  await updateSettings({
+   182→   182→                    camera_device_id: null,
+   183→   183→                    camera_facing: val,
+   184→   184→                    camera_mirror: val === 'user'
+   185→   185→                  })
+   186→   186→                  // Close Camera2Native / UVC jika sedang open
+   187→   187→                  const cap = (window as any).Capacitor
+   188→   188→                  if (cap?.Plugins?.Camera2Native) {
+   189→   189→                    try { await cap.Plugins.Camera2Native.closeCamera() } catch(e) {}
+   190→   190→                  }
+   191→   191→                  if (cap?.Plugins?.UVCCameraNative) {
+   192→   192→                    try { await cap.Plugins.UVCCameraNative.closeCamera() } catch(e) {}
+   193→   193→                  }
+   194→   194→                } else {
+   195→   195→                  // USB/External camera — simpan device_id
+   196→   196→                  await updateSettings({
+   197→   197→                    camera_device_id: val,
+   198→   198→                    camera_facing: 'environment',
+   199→   199→                    camera_mirror: false
+   200→   200→                  })
+   201→   201→                  // v4.7.47: Init + open UVC camera jika plugin tersedia
+   202→   202→                  const cap2 = (window as any).Capacitor
+   203→   203→                  if (cap2?.Plugins?.UVCCameraNative) {
+   204→   204→                    try {
+   205→   205→                      await cap2.Plugins.UVCCameraNative.initCamera({})
+   206→   206→                      await cap2.Plugins.UVCCameraNative.openCamera({ deviceName: val })
+   207→   207→                      console.log('[Settings] UVC camera opened:', val)
+   208→   208→                    } catch(e) {
+   209→   209→                      console.warn('[Settings] UVC open failed, trying Camera2Native:', e)
+   210→   210→                      if (cap2?.Plugins?.Camera2Native) {
+   211→   211→                        try { await cap2.Plugins.Camera2Native.openCamera({ cameraId: val }) } catch(e2) {}
+   212→   212→                      }
+   213→   213→                    }
+   214→   214→                  } else if (cap2?.Plugins?.Camera2Native) {
+   215→   215→                    try { await cap2.Plugins.Camera2Native.openCamera({ cameraId: val }) } catch(e) {}
+   216→   216→                  }
+   217→   217→                }
+   218→   218→              }}
+   219→   219→            >
+   220→   220→              <option value="user">Front Camera (selfie)</option>
+   221→   221→              <option value="environment">Back Camera</option>
+   222→   222→              {/* v4.7.50: Render USB cameras discovered via Scan button.
+   223→   223→                  BUGFIX: previously these <option>s were missing, so the
+   224→   224→                  user's selection was invisible in the dropdown. */}
+   225→   225→              {usbCameras.map((cam) => (
+   226→   226→                <option key={cam.id} value={cam.id}>
+   227→   227→                  {cam.label}
+   228→   228→                </option>
+   229→   229→              ))}
+   230→   230→              {/* Fallback: jika camera_device_id diset tapi tidak ada di usbCameras list
+   231→   231→                  (misalnya page reload, atau USB device belum di-enumerate),
+   232→   232→                  tetap tampilkan sebagai option supaya dropdown tidak kosong. */}
+   233→   233→              {settings.camera_device_id &&
+   234→   234→               !usbCameras.some((c) => c.id === settings.camera_device_id) && (
+   235→   235→                <option value={settings.camera_device_id}>
+   236→   236→                  USB Camera (terpilih)
+   237→   237→                </option>
+   238→   238→              )}
+   239→   239→            </select>
+   240→   240→          </SettingRow>
+   241→   241→
+   242→   242→          {/* v4.7.49: USB Camera — SettingRow terpisah, jelas terlihat */}
+   243→   243→          <SettingRow
+   244→   244→            icon={<Camera className="w-4 h-4" />}
+   245→   245→            label="USB Capture Card"
+   246→   246→            hint="Untuk DSLR via capture card (USB OTG). Setelah scan, pilih kamera di dropdown Camera di atas."
+   247→   247→          >
+   248→   248→            <button
+   249→   249→              onClick={async () => {
+   250→   250→                const cap = (window as any).Capacitor
+   251→   251→                if (!cap?.Plugins?.UVCCameraNative) {
+   252→   252→                  alert('UVC plugin tidak tersedia di perangkat ini.')
+   253→   253→                  return
+   254→   254→                }
+   255→   255→                setScanning(true)
+   256→   256→                try {
+   257→   257→                  await cap.Plugins.UVCCameraNative.initCamera({})
+   258→   258→                  await new Promise(r => setTimeout(r, 2000))
+   259→   259→                  const result = await cap.Plugins.UVCCameraNative.enumerateCameras()
+   260→   260→                  const cams: Array<{ id: string; label: string }> = (result.cameras || []).map((c: any) => ({
+   261→   261→                    id: String(c.id ?? c.deviceName ?? ''),
+   262→   262→                    label: String(c.label ?? c.id ?? 'USB Camera')
+   263→   263→                  }))
+   264→   264→                  console.log('[Settings] UVC cameras found:', cams.length, cams)
+   265→   265→
+   266→   266→                  // v4.7.50: Update state supaya dropdown langsung menampilkan USB cameras
+   267→   267→                  setUsbCameras(cams)
+   268→   268→
+   269→   269→                  if (cams.length > 0) {
+   270→   270→                    const labels = cams.map((c, i) => `${i + 1}. ${c.label}`).join('\n')
+   271→   271→                    const choice = prompt(`Ditemukan ${cams.length} USB camera:\n\n${labels}\n\nKetik nomor (1-${cams.length}):`)
+   272→   272→                    if (choice) {
+   273→   273→                      const idx = parseInt(choice) - 1
+   274→   274→                      if (idx >= 0 && idx < cams.length) {
+   275→   275→                        const cam = cams[idx]
+   276→   276→                        // v4.7.50: Tunggu refresh state selesai sebelum simpan settings,
+   277→   277→                        // supaya render berikutnya dropdown sudah punya option untuk cam.id ini.
+   278→   278→                        await updateSettings({
+   279→   279→                          camera_device_id: cam.id,
+   280→   280→                          camera_facing: 'environment',
+   281→   281→                          camera_mirror: false
+   282→   282→                        })
+   283→   283→                        try {
+   284→   284→                          await cap.Plugins.UVCCameraNative.openCamera({ deviceName: cam.id })
+   285→   285→                        } catch (e) {
+   286→   286→                          console.warn('[Settings] openCamera failed (will retry on Booth):', e)
+   287→   287→                        }
+   288→   288→                        alert(
+   289→   289→                          `USB camera dipilih: ${cam.label}\n\n` +
+   290→   290→                          `Pilihan tersimpan. Dropdown "Camera" di atas sekarang menampilkan kamera ini.\n` +
+   291→   291→                          `Buka tab Booth untuk mulai menggunakannya.`
+   292→   292→                        )
+   293→   293→                      } else {
+   294→   294→                        alert('Nomor tidak valid. Tidak ada kamera yang dipilih.')
+   295→   295→                      }
+   296→   296→                    }
+   297→   297→                  } else {
+   298→   298→                    alert('Tidak ada USB camera ditemukan.\n\nPastikan:\n1. Capture card terhubung via OTG\n2. Kamera DSLR menyala\n3. Capture card terdeteksi Android')
+   299→   299→                  }
+   300→   300→                } catch (e: any) {
+   301→   301→                  alert('Error: ' + (e?.message || e))
+   302→   302→                } finally {
+   303→   303→                  setScanning(false)
+   304→   304→                }
+   305→   305→              }}
+   306→   306→              disabled={scanning}
+   307→   307→              className="aray-btn-gold w-full text-sm"
+   308→   308→            >
+   309→   309→              {scanning ? 'Scanning...' : 'Scan & Pilih USB Camera'}
+   310→   310→            </button>
+   311→   311→            {/* v4.7.50: Tampilkan info camera USB yang sedang terdeteksi */}
+   312→   312→            {usbCameras.length > 0 && (
+   313→   313→              <div className="text-xs text-silver-400 mt-2 leading-relaxed">
+   314→   314→                Terdeteksi: {usbCameras.map((c) => c.label).join(', ')}
+   315→   315→              </div>
+   316→   316→            )}
+   317→   317→            {settings.camera_device_id && (
+   318→   318→              <div className="text-xs text-gold-300 mt-1">
+   319→   319→                Aktif: {usbCameras.find((c) => c.id === settings.camera_device_id)?.label || settings.camera_device_id}
+   320→   320→              </div>
+   321→   321→            )}
+   322→   322→          </SettingRow>
+   323→   323→
+   324→   324→          <SettingRow
+   325→   325→            icon={<FlipHorizontal className="w-4 h-4" />}
+   326→   326→            label="Mirror preview"
+   327→   327→            hint="Flip camera horizontally (natural for front cam)"
+   328→   328→          >
+   329→   329→            <Toggle
+   330→   330→              value={settings.camera_mirror ?? true}
+   331→   331→              onChange={(v) => updateSettings({ camera_mirror: v })}
+   332→   332→            />
+   333→   333→          </SettingRow>
+   334→   334→
+   335→   335→          {/* v4.7.7: Photo quality preset — control file size */}
+   336→   336→          <SettingRow
+   337→   337→            icon={<Camera className="w-4 h-4" />}
+   338→   338→            label="Photo quality"
+   339→   339→            hint="Resolution + compression. Lower = smaller file, more storage hemat"
+   340→   340→          >
+   341→   341→            <select
+   342→   342→              className="aray-input w-full sm:w-auto sm:max-w-[280px]"
+   343→   343→              value={settings.photo_quality ?? 'high'}
+   344→   344→              onChange={(e) => updateSettings({ photo_quality: e.target.value as 'small' | 'medium' | 'high' | 'original' })}
+   345→   345→            >
+   346→   346→              <option value="small">Small (640×480, ~80KB/foto, ~320KB/composite)</option>
+   347→   347→              <option value="medium">Medium (1280×720, ~250KB/foto, ~1MB/composite)</option>
+   348→   348→              <option value="high">High (1920×1080, ~500KB/foto, ~2MB/composite)</option>
+   349→   349→              <option value="original">Original (native res, ~1MB/foto, ~4MB/composite)</option>
+   350→   350→            </select>
+   351→   351→          </SettingRow>
+   352→   352→
+   353→   353→          {/* v4.7.7: Storage estimate untuk 5000 peserta */}
+   354→   354→          <div className="p-3 rounded-xl bg-purple-haze-500/10 border border-purple-haze-500/20 text-xs">
+   355→   355→            <p className="text-purple-haze-100 font-medium mb-1">Estimasi storage untuk 5000 peserta (4 foto/sesi):</p>
+   356→   356→            <p className="text-silver-400">
+   357→   357→              Small: ~1.6GB · Medium: ~5GB · High: ~10GB · Original: ~20GB
+   358→   358→            </p>
+   359→   359→            <p className="text-silver-500 mt-1">
+   360→   360→              Kualitas saat ini: <strong className="text-gold-300">
+   361→   361→                {(() => {
+   362→   362→                  const q = settings.photo_quality ?? 'high'
+   363→   363→                  const labels: Record<string,string> = {
+   364→   364→                    small: 'Small (~80KB/foto)',
+   365→   365→                    medium: 'Medium (~250KB/foto)',
+   366→   366→                    high: 'High (~500KB/foto)',
+   367→   367→                    original: 'Original (~1MB/foto)'
+   368→   368→                  }
+   369→   369→                  return labels[q] || labels.high
+   370→   370→                })()}
+   371→   371→              </strong>
+   372→   372→            </p>
+   373→   373→          </div>
+   374→   374→
+   375→   375→          <SettingRow
+   376→   376→            icon={<Hash className="w-4 h-4" />}
+   377→   377→            label="Number of shots"
+   378→   378→            hint="How many photos per session"
+   379→   379→          >
+   380→   380→            <select
+   381→   381→              className="aray-input w-full sm:w-auto sm:max-w-[120px]"
+   382→   382→              value={settings.booth_shot_count}
+   383→   383→              onChange={(e) => updateSettings({ booth_shot_count: parseInt(e.target.value, 10) })}
+   384→   384→            >
+   385→   385→              {[1, 2, 3, 4, 5, 6].map((n) => (
+   386→   386→                <option key={n} value={n}>{n}</option>
+   387→   387→              ))}
+   388→   388→            </select>
+   389→   389→          </SettingRow>
+   390→   390→
+   391→   391→          <SettingRow
+   392→   392→            icon={<Camera className="w-4 h-4" />}
+   393→   393→            label="Photo aspect ratio"
+   394→   394→            hint="Output dimensions for photos"
+   395→   395→          >
+   396→   396→            <select
+   397→   397→              className="aray-input w-full sm:w-auto sm:max-w-[120px]"
+   398→   398→              value={settings.aspect_ratio || '9:16'}
+   399→   399→              onChange={(e) => updateSettings({ aspect_ratio: e.target.value })}
+   400→   400→            >
+   401→   401→              <option value="9:16">9:16 (Portrait)</option>
+   402→   402→              <option value="1:1">1:1 (Square)</option>
+   403→   403→              <option value="4:3">4:3 (Classic)</option>
+   404→   404→              <option value="16:9">16:9 (Landscape)</option>
+   405→   405→            </select>
+   406→   406→          </SettingRow>
+   407→   407→
+   408→   408→          <SettingRow
+   409→   409→            icon={<Camera className="w-4 h-4" />}
+   410→   410→            label="Photo camera effect"
+   411→   411→            hint="Cinematic filter applied to photos"
+   412→   412→          >
+   413→   413→            <select
+   414→   414→              className="aray-input w-full sm:w-auto sm:max-w-[200px]"
+   415→   415→              value={settings.camera_effect || 'original'}
+   416→   416→              onChange={(e) => updateSettings({ camera_effect: e.target.value })}
+   417→   417→            >
+   418→   418→              <option value="original">Original</option>
+   419→   419→              <option value="purple-haze">Purple Haze</option>
+   420→   420→              <option value="vintage">Vintage</option>
+   421→   421→              <option value="noir">Noir B&W</option>
+   422→   422→              <option value="cool-blue">Cool Blue</option>
+   423→   423→              <option value="warm-sunset">Warm Sunset</option>
+   424→   424→              <option value="cinematic">Cinematic</option>
+   425→   425→              <option value="vintage-film">Vintage Film</option>
+   426→   426→              <option value="neon-pulse">Neon Pulse</option>
+   427→   427→            </select>
+   428→   428→          </SettingRow>
+   429→   429→
+   430→   430→          <SettingRow
+   431→   431→            icon={<Save className="w-4 h-4" />}
+   432→   432→            label="Auto-print after capture"
+   433→   433→            hint="Send every capture straight to the printer"
+   434→   434→          >
+   435→   435→            <Toggle value={settings.auto_print} onChange={(v) => updateSettings({ auto_print: v })} />
+   436→   436→          </SettingRow>
+   437→   437→        </div>
+   438→   438→      </ArayCard>
+   439→   439→
+   440→   440→      {/* ─── VIDEO SETTINGS ─── */}
+   441→   441→      <ArayCard className="p-6">
+   442→   442→        <div className="flex items-center gap-2 mb-4">
+   443→   443→          <Video className="w-5 h-5 text-purple-haze-300" />
+   444→   444→          <h3 className="font-semibold">Video Booth Settings</h3>
+   445→   445→        </div>
+   446→   446→        <div className="space-y-4">
+   447→   447→          <SettingRow
+   448→   448→            icon={<Video className="w-4 h-4" />}
+   449→   449→            label="Video template"
+   450→   450→            hint="Motion effect for video booth recordings"
+   451→   451→          >
+   452→   452→            <select
+   453→   453→              className="aray-input w-full sm:w-auto sm:max-w-[300px]"
+   454→   454→              value={settings.video_template || 'viral-bounce-10'}
+   455→   455→              onChange={(e) => updateSettings({ video_template: e.target.value })}
+   456→   456→            >
+   457→   457→              {VIDEO_TEMPLATES.map(t => (
+   458→   458→                <option key={t.id} value={t.id}>
+   459→   459→                  {t.name} — {t.description} ({t.duration}s)
+   460→   460→                </option>
+   461→   461→              ))}
+   462→   462→            </select>
+   463→   463→          </SettingRow>
+   464→   464→
+   465→   465→          <SettingRow
+   466→   466→            icon={<Camera className="w-4 h-4" />}
+   467→   467→            label="Video aspect ratio"
+   468→   468→            hint="Output dimensions for videos"
+   469→   469→          >
+   470→   470→            <select
+   471→   471→              className="aray-input w-full sm:w-auto sm:max-w-[120px]"
+   472→   472→              value={settings.aspect_ratio_video || settings.aspect_ratio || '9:16'}
+   473→   473→              onChange={(e) => updateSettings({ aspect_ratio_video: e.target.value })}
+   474→   474→            >
+   475→   475→              <option value="9:16">9:16 (Portrait)</option>
+   476→   476→              <option value="1:1">1:1 (Square)</option>
+   477→   477→              <option value="4:3">4:3 (Classic)</option>
+   478→   478→              <option value="16:9">16:9 (Landscape)</option>
+   479→   479→            </select>
+   480→   480→          </SettingRow>
+   481→   481→
+   482→   482→          <SettingRow
+   483→   483→            icon={<Video className="w-4 h-4" />}
+   484→   484→            label="Video camera effect"
+   485→   485→            hint="Cinematic filter applied to videos"
+   486→   486→          >
+   487→   487→            <select
+   488→   488→              className="aray-input w-full sm:w-auto sm:max-w-[200px]"
+   489→   489→              value={settings.camera_effect_video || settings.camera_effect || 'original'}
+   490→   490→              onChange={(e) => updateSettings({ camera_effect_video: e.target.value })}
+   491→   491→            >
+   492→   492→              <option value="original">Original</option>
+   493→   493→              <option value="purple-haze">Purple Haze</option>
+   494→   494→              <option value="vintage">Vintage</option>
+   495→   495→              <option value="noir">Noir B&W</option>
+   496→   496→              <option value="cool-blue">Cool Blue</option>
+   497→   497→              <option value="warm-sunset">Warm Sunset</option>
+   498→   498→              <option value="cinematic">Cinematic</option>
+   499→   499→              <option value="vintage-film">Vintage Film</option>
+   500→   500→              <option value="neon-pulse">Neon Pulse</option>
+   501→   501→            </select>
+   502→   502→          </SettingRow>
+   503→   503→        </div>
+   504→   504→      </ArayCard>
+   505→   505→
+   506→   506→      {/* ─── SHARED SETTINGS ─── */}
+   507→   507→      <ArayCard className="p-6">
+   508→   508→        <div className="flex items-center gap-2 mb-4">
+   509→   509→          <Clock className="w-5 h-5 text-silver-300" />
+   510→   510→          <h3 className="font-semibold">Shared Settings</h3>
+   511→   511→        </div>
+   512→   512→        <div className="space-y-4">
+   513→   513→          {/* v4.6.4: Booth mode — Photo only, Video only, or Combined */}
+   514→   514→          <SettingRow
+   515→   515→            icon={<Camera className="w-4 h-4" />}
+   516→   516→            label="Booth mode"
+   517→   517→            hint="Photo only = khusus foto. Video only = khusus video. Combined = user pilih di booth."
+   518→   518→          >
+   519→   519→            <select
+   520→   520→              className="aray-input w-full sm:w-auto sm:max-w-[180px]"
+   521→   521→              value={settings.booth_mode || 'combined'}
+   522→   522→              onChange={(e) => updateSettings({ booth_mode: e.target.value as any })}
+   523→   523→            >
+   524→   524→              <option value="combined">Combined (Photo + Video)</option>
+   525→   525→              <option value="photo">Photo Only</option>
+   526→   526→              <option value="video">Video Only</option>
+   527→   527→            </select>
+   528→   528→          </SettingRow>
+   529→   529→
+   530→   530→          <SettingRow
+   531→   531→            icon={<Clock className="w-4 h-4" />}
+   532→   532→            label="Countdown seconds"
+   533→   533→            hint="Delay before each capture. Manual = instant (no countdown)."
+   534→   534→          >
+   535→   535→            <select
+   536→   536→              className="aray-input w-full sm:w-auto sm:max-w-[140px]"
+   537→   537→              value={settings.booth_countdown_seconds}
+   538→   538→              onChange={(e) => updateSettings({ booth_countdown_seconds: parseInt(e.target.value, 10) })}
+   539→   539→            >
+   540→   540→              <option value={0}>Manual (0s)</option>
+   541→   541→              {[3, 5, 7, 10].map((n) => (
+   542→   542→                <option key={n} value={n}>{n}s</option>
+   543→   543→              ))}
+   544→   544→            </select>
+   545→   545→          </SettingRow>
+   546→   546→
+   547→   547→          <SettingRow
+   548→   548→            icon={<Camera className="w-4 h-4" />}
+   549→   549→            label="Palm trigger (hands-free)"
+   550→   550→            hint="Angkat telapak tangan ke kamera untuk capture otomatis"
+   551→   551→          >
+   552→   552→            <Toggle
+   553→   553→              value={settings.palm_trigger || false}
+   554→   554→              onChange={(v) => updateSettings({ palm_trigger: v })}
+   555→   555→            />
+   556→   556→          </SettingRow>
+   557→   557→
+   558→   558→          <SettingRow
+   559→   559→            icon={<Camera className="w-4 h-4" />}
+   560→   560→            label="Palm trigger sensitivity"
+   561→   561→            hint="Semakin tinggi = semakin mudah mendeteksi telapak tangan"
+   562→   562→          >
+   563→   563→            <select
+   564→   564→              className="aray-input w-full sm:w-auto sm:max-w-[160px]"
+   565→   565→              value={settings.palm_trigger_sensitivity || 0.6}
+   566→   566→              onChange={(e) => updateSettings({ palm_trigger_sensitivity: parseFloat(e.target.value) })}
+   567→   567→              disabled={!settings.palm_trigger}
+   568→   568→            >
+   569→   569→              <option value={0.4}>Low (jarang trigger)</option>
+   570→   570→              <option value={0.6}>Medium (seimbang)</option>
+   571→   571→              <option value={0.8}>High (mudah trigger)</option>
+   572→   572→            </select>
+   573→   573→          </SettingRow>
+   574→   574→
+   575→   575→          {/* v4.7.71: Hardware Shutter Detection for DSLR via USB capture card */}
+   576→   576→          <SettingRow
+   577→   577→            icon={<Camera className="w-4 h-4" />}
+   578→   578→            label="Hardware Shutter (DSLR)"
+   579→   579→            hint="Deteksi tombol shutter fisik kamera DSLR via USB capture card. Saat shutter ditekan, app otomatis capture. Hanya berfungsi dengan kamera USB."
+   580→   580→          >
+   581→   581→            <Toggle
+   582→   582→              value={settings.hardware_shutter || false}
+   583→   583→              onChange={(v) => updateSettings({ hardware_shutter: v })}
+   584→   584→            />
+   585→   585→          </SettingRow>
+   586→   586→
+   587→   587→          {/* v4.7.77: Hardware shutter sensitivity */}
+   588→   588→          <SettingRow
+   589→   589→            icon={<Camera className="w-4 h-4" />}
+   590→   590→            label="Shutter sensitivity"
+   591→   591→            hint="Auto = untuk pemula (work dengan setelan kamera apa pun). High = responsif. Medium = seimbang. Low = stabil."
+   592→   592→          >
+   593→   593→            <select
+   594→   594→              className="aray-input w-full sm:w-auto sm:max-w-[180px]"
+   595→   595→              value={settings.hardware_shutter_sensitivity || 'auto'}
+   596→   596→              onChange={(e) => updateSettings({ hardware_shutter_sensitivity: e.target.value as 'auto' | 'low' | 'medium' | 'high' })}
+   597→   597→              disabled={!settings.hardware_shutter}
+   598→   598→            >
+   599→   599→              <option value="auto">Auto (untuk pemula)</option>
+   600→   600→              <option value="low">Low (tekan lama)</option>
+   601→   601→              <option value="medium">Medium (seimbang)</option>
+   602→   602→              <option value="high">High (tekan singkat)</option>
+   603→   603→            </select>
+   604→   604→          </SettingRow>
+   605→   605→
+   606→   606→          {/* v4.7.79: No countdown for hardware shutter */}
+   607→   607→          <SettingRow
+   608→   608→            icon={<Camera className="w-4 h-4" />}
+   609→   609→            label="Instant capture (no countdown)"
+   610→   610→            hint="Skip 3-2-1 countdown when hardware shutter pressed. Foto langsung diambil saat tekan shutter DSLR."
+   611→   611→          >
+   612→   612→            <Toggle
+   613→   613→              value={settings.hardware_shutter_no_countdown || false}
+   614→   614→              onChange={(v) => updateSettings({ hardware_shutter_no_countdown: v })}
+   615→   615→              disabled={!settings.hardware_shutter}
+   616→   616→            />
+   617→   617→          </SettingRow>
+   618→   618→
+   619→   619→          {/* v4.7.78: DSLR settings guide — beginner-friendly */}
+   620→   620→          {settings.hardware_shutter && (
+   621→   621→            <div className="p-3 rounded-xl bg-gold-400/10 border border-gold-400/20 text-xs leading-relaxed">
+   622→   622→              <p className="text-gold-300 font-medium mb-2">📷 Pengaturan DSLR untuk Shutter Detection:</p>
+   623→   623→              <div className="text-silver-300 space-y-2">
+   624→   624→                <div>
+   625→   625→                  <p className="text-silver-200 font-medium">✅ Auto mode (Sensitivitas: Auto) — untuk pemula:</p>
+   626→   626→                  <ul className="ml-4 list-disc space-y-0.5">
+   627→   627→                    <li>Tidak perlu ubah setting apa pun di kamera — biarkan Auto</li>
+   628→   628→                    <li>Pastikan DSLR dalam <strong>Live View</strong> mode (bukan viewfinder)</li>
+   629→   629→                    <li>Pastikan pakai <strong>mechanical shutter</strong> (bukan silent/electronic)</li>
+   630→   630→                    <li>App deteksi kombinasi: blackout + perubahan pixel besar = shutter pressed</li>
+   631→   631→                  </ul>
+   632→   632→                </div>
+   633→   633→                <div>
+   634→   634→                  <p className="text-red-300 font-medium">⚠️ Matikan Info Overlay di DSLR:</p>
+   635→   635→                  <ul className="ml-4 list-disc space-y-0.5">
+   636→   636→                    <li>Date/time, F-stop, ISO, "NO CARD" dll yang muncul di live view akan tertangkap foto</li>
+   637→   637→                    <li>Di DSLR: cari tombol <strong>INFO</strong> atau <strong>DISP</strong> → tekan sampai overlay hilang</li>
+   638→   638→                    <li>Atau menu → <strong>Live View Display</strong> → <strong>Off</strong></li>
+   639→   639→                  </ul>
+   640→   640→                </div>
+   641→   641→                <div>
+   642→   642→                  <p className="text-silver-200 font-medium">⚙️ Advanced (jika Auto tidak responsif):</p>
+   643→   643→                  <ul className="ml-4 list-disc space-y-0.5">
+   644→   644→                    <li>Ubah <strong>Focus ke Manual (MF)</strong> — AF menyebabkan blackout tidak konsisten</li>
+   645→   645→                    <li><strong>Shutter speed 1/60 atau lebih lambat</strong> — blackout lebih jelas</li>
+   646→   646→                    <li><strong>Matikan Image Review</strong> — jangan tampilkan foto di LCD setelah capture</li>
+   647→   647→                    <li>Ganti sensitivity ke <strong>High</strong> untuk tekanan singkat</li>
+   648→   648→                  </ul>
+   649→   649→                </div>
+   650→   650→              </div>
+   651→   651→              <p className="text-silver-400 mt-2">💡 <strong>Tip:</strong> Mulai dengan <strong className="text-gold-300">Auto</strong> sensitivity. Jika shutter sulit terdeteksi, ganti ke <strong className="text-gold-300">High</strong>. Aktifkan <strong className="text-gold-300">Instant capture</strong> jika tidak mau countdown.</p>
+   652→   652→            </div>
+   653→   653→          )}
+   654→   654→
+   655→   655→          <SettingRow
+   656→   656→            icon={<Shield className="w-4 h-4" />}
+   657→   657→            label="Fullscreen booth password"
+   658→   658→            hint="Password untuk keluar dari mode fullscreen booth. Kosongkan untuk tanpa password."
+   659→   659→          >
+   660→   660→            <input
+   661→   661→              type="text"
+   662→   662→              className="aray-input w-full sm:w-auto sm:max-w-[200px]"
+   663→   663→              value={settings.booth_fullscreen_password ?? 'aray'}
+   664→   664→              onChange={(e) => updateSettings({ booth_fullscreen_password: e.target.value })}
+   665→   665→              placeholder="aray"
+   666→   666→              autoComplete="off"
+   667→   667→            />
+   668→   668→          </SettingRow>
+   669→   669→
+   670→   670→          <SettingRow
+   671→   671→            icon={<Share2 className="w-4 h-4" />}
+   672→   672→            label="Enable Share button (QR code)"
+   673→   673→            hint="Tampilkan tombol Share di result screen. Klik -> popup QR code dari link di bawah."
+   674→   674→          >
+   675→   675→            <Toggle
+   676→   676→              value={settings.share_qr_enabled || false}
+   677→   677→              onChange={(v) => updateSettings({ share_qr_enabled: v })}
+   678→   678→            />
+   679→   679→          </SettingRow>
+   680→   680→
+   681→   681→          <SettingRow
+   682→   682→            icon={<Link className="w-4 h-4" />}
+   683→   683→            label="Share QR link"
+   684→   684→            hint="URL yang akan di-encode ke QR code. Mis. Google Drive folder atau website gallery."
+   685→   685→          >
+   686→   686→            <input
+   687→   687→              type="url"
+   688→   688→              className="aray-input w-full sm:w-auto sm:max-w-[280px]"
+   689→   689→              value={settings.share_qr_link || ''}
+   690→   690→              onChange={(e) => updateSettings({ share_qr_link: e.target.value })}
+   691→   691→              disabled={!settings.share_qr_enabled}
+   692→   692→              placeholder="https://drive.google.com/..."
+   693→   693→              autoComplete="off"
+   694→   694→            />
+   695→   695→          </SettingRow>
+   696→   696→
+   697→   697→          {/* v4.6.3: Toggle Print & Share buttons visibility */}
+   698→   698→          <SettingRow
+   699→   699→            icon={<Printer className="w-4 h-4" />}
+   700→   700→            label="Show Print button"
+   701→   701→            hint="Tampilkan tombol Print di result screen booth"
+   702→   702→          >
+   703→   703→            <Toggle
+   704→   704→              value={settings.show_print_button !== false}
+   705→   705→              onChange={(v) => updateSettings({ show_print_button: v })}
+   706→   706→            />
+   707→   707→          </SettingRow>
+   708→   708→
+   709→   709→          <SettingRow
+   710→   710→            icon={<Share2 className="w-4 h-4" />}
+   711→   711→            label="Show Share button"
+   712→   712→            hint="Tampilkan tombol Share di result screen booth"
+   713→   713→          >
+   714→   714→            <Toggle
+   715→   715→              value={settings.show_share_button !== false}
+   716→   716→              onChange={(v) => updateSettings({ show_share_button: v })}
+   717→   717→            />
+   718→   718→          </SettingRow>
+   719→   719→        </div>
+   720→   720→      </ArayCard>
+   721→   721→      <ArayCard className="p-6">
+   722→   722→        <div className="flex items-center justify-between mb-4">
+   723→   723→          <div className="flex items-center gap-2">
+   724→   724→            <Cloud className="w-5 h-5 text-purple-haze-300" />
+   725→   725→            <h3 className="font-semibold">Google Drive</h3>
+   726→   726→          </div>
+   727→   727→          {/* v4.4.5: Connect/Disconnect button di Settings page */}
+   728→   728→          {!settings.google_drive_connected ? (
+   729→   729→            <ArayButton variant="silver" onClick={async () => {
+   730→   730→              await window.aray.googleDrive.connect()
+   731→   731→              // v4.4.9 FIX: Always refresh — sebelumnya pakai if(result?.connected) yang bug
+   732→   732→              await loadSettings()
+   733→   733→            }}>
+   734→   734→              Connect
+   735→   735→            </ArayButton>
+   736→   736→          ) : (
+   737→   737→            <ArayButton variant="ghost" onClick={async () => {
+   738→   738→              await window.aray.googleDrive.disconnect()
+   739→   739→              await loadSettings()
+   740→   740→            }}>
+   741→   741→              Disconnect
+   742→   742→            </ArayButton>
+   743→   743→          )}
+   744→   744→        </div>
+   745→   745→        {settings.google_drive_connected && settings.backup_folder && (
+   746→   746→          <div className="mb-4 p-3 rounded-lg bg-green-500/10 border border-green-500/20 text-xs text-green-300">
+   747→   747→            <strong>Connected:</strong> {settings.backup_folder}
+   748→   748→          </div>
+   749→   749→        )}
+   750→   750→        <div className="space-y-4">
+   751→   751→          <SettingRow
+   752→   752→            icon={<Cloud className="w-4 h-4" />}
+   753→   753→            label="Auto-sync to Google Drive"
+   754→   754→            hint="Otomatis backup setiap capture ke Google Drive folder"
+   755→   755→          >
+   756→   756→            <Toggle
+   757→   757→              value={settings.auto_backup || false}
+   758→   758→              onChange={(v) => updateSettings({ auto_backup: v, auto_sync: v })}
+   759→   759→              disabled={!settings.google_drive_connected}
+   760→   760→            />
+   761→   761→          </SettingRow>
+   762→   762→
+   763→   763→          <SettingRow
+   764→   764→            icon={<Clock className="w-4 h-4" />}
+   765→   765→            label="Sync interval"
+   766→   766→            hint="How often pending files upload"
+   767→   767→          >
+   768→   768→            <select
+   769→   769→              className="aray-input w-full sm:w-auto sm:max-w-[180px]"
+   770→   770→              value={settings.sync_interval}
+   771→   771→              onChange={(e) => updateSettings({ sync_interval: e.target.value as any })}
+   772→   772→              disabled={!settings.google_drive_connected}
+   773→   773→            >
+   774→   774→              <option value="immediately">Immediately</option>
+   775→   775→              <option value="30s">Every 30 seconds</option>
+   776→   776→              <option value="1m">Every 1 minute</option>
+   777→   777→              <option value="5m">Every 5 minutes</option>
+   778→   778→              <option value="event_end">When event ends</option>
+   779→   779→              <option value="manual">Manual only</option>
+   780→   780→            </select>
+   781→   781→          </SettingRow>
+   782→   782→
+   783→   783→          <SettingRow
+   784→   784→            icon={<AlertTriangle className="w-4 h-4" />}
+   785→   785→            label="Delete local after sync"
+   786→   786→            hint="Free up disk space after cloud upload verified"
+   787→   787→            danger
+   788→   788→          >
+   789→   789→            <Toggle
+   790→   790→              value={settings.delete_local_after_sync}
+   791→   791→              onChange={(v) => {
+   792→   792→                if (v && !confirm('Are you sure? ARAY will delete local files only after verifying the cloud copy. This cannot be undone per file.')) {
+   793→   793→                  return
+   794→   794→                }
+   795→   795→                updateSettings({ delete_local_after_sync: v })
+   796→   796→              }}
+   797→   797→              disabled={!settings.google_drive_connected}
+   798→   798→            />
+   799→   799→          </SettingRow>
+   800→   800→        </div>
+   801→   801→        {!settings.google_drive_connected && (
+   802→   802→          <p className="text-xs text-silver-500 mt-4 italic">
+   803→   803→            Connect Google Drive first to enable cloud sync features. (OAuth arrives in Phase 3.)
+   804→   804→          </p>
+   805→   805→        )}
+   806→   806→      </ArayCard>
+   807→   807→
+   808→   808→      {/* Kiosk */}
+   809→   809→      <ArayCard className="p-6">
+   810→   810→        <div className="flex items-center gap-2 mb-4">
+   811→   811→          <Shield className="w-5 h-5 text-gold-300" />
+   812→   812→          <h3 className="font-semibold">Kiosk Mode</h3>
+   813→   813→        </div>
+   814→   814→        <SettingRow
+   815→   815→          icon={<Shield className="w-4 h-4" />}
+   816→   816→          label="Enable kiosk mode"
+   817→   817→          hint="Full-screen booth. Hides settings & sidebar. Auto-redirect ke Booth page."
+   818→   818→          danger
+   819→   819→        >
+   820→   820→          <Toggle
+   821→   821→            value={settings.kiosk_mode}
+   822→   822→            onChange={(v) => updateSettings({ kiosk_mode: v })}
+   823→   823→          />
+   824→   824→        </SettingRow>
+   825→   825→        <div className="mt-4 p-3 rounded-lg bg-purple-haze-500/10 border border-purple-haze-500/20 text-xs text-silver-300 space-y-1">
+   826→   826→          <p><strong className="text-silver-200">Cara exit kiosk mode:</strong></p>
+   827→   827→          <p>1. Klik tombol X kecil di pojok kanan atas → masukkan password</p>
+   828→   828→          <p>2. Atau tekan shortcut keyboard:</p>
+   829→   829→          <p className="pl-4 font-mono text-purple-haze-200">Ctrl+Shift+Alt+Q</p>
+   830→   830→          <p className="pl-4 font-mono text-purple-haze-200">Ctrl+Shift+Q (backup)</p>
+   831→   831→          <p className="mt-2"><strong className="text-silver-200">Password:</strong> {settings.booth_fullscreen_password || 'aray'} (ubah di Camera Settings)</p>
+   832→   832→        </div>
+   833→   833→      </ArayCard>
+   834→   834→
+   835→   835→      <div className="text-center py-4">
+   836→   836→        <p className="text-xs text-silver-600">
+   837→   837→          ARAY v1.0.0 — <span className="italic">Yap. Snap. Repeat.</span>
+   838→   838→        </p>
+   839→   839→      </div>
+   840→   840→    </div>
+   841→   841→  )
+   842→   842→}
+   843→   843→
+   844→   844→function SettingRow({
+   845→   845→  icon,
+   846→   846→  label,
+   847→   847→  hint,
+   848→   848→  children,
+   849→   849→  danger
+   850→   850→}: {
+   851→   851→  icon: React.ReactNode
+   852→   852→  label: string
+   853→   853→  hint?: string
+   854→   854→  children: React.ReactNode
+   855→   855→  danger?: boolean
+   856→   856→}) {
+   857→   857→  return (
+   858→   858→    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between py-3">
+   859→   859→      <div className="flex items-start gap-3">
+   860→   860→        <div className={`${danger ? 'text-yellow-300' : 'text-silver-400'} mt-0.5`}>{icon}</div>
+   861→   861→        <div>
+   862→   862→          <div className="text-sm font-medium text-silver-100">{label}</div>
+   863→   863→          {hint && <div className="text-xs text-silver-500 mt-0.5">{hint}</div>}
+   864→   864→        </div>
+   865→   865→      </div>
+   866→   866→      <div className="w-full sm:w-auto sm:max-w-[320px]">{children}</div>
+   867→   867→    </div>
+   868→   868→  )
+   869→   869→}
+   870→   870→
+   871→   871→function Toggle({
+   872→   872→  value,
+   873→   873→  onChange,
+   874→   874→  disabled
+   875→   875→}: {
+   876→   876→  value: boolean
+   877→   877→  onChange: (v: boolean) => void
+   878→   878→  disabled?: boolean
+   879→   879→}) {
+   880→   880→  return (
+   881→   881→    <button
+   882→   882→      onClick={() => !disabled && onChange(!value)}
+   883→   883→      disabled={disabled}
+   884→   884→      className={`relative w-12 h-6 rounded-full transition-colors ${
+   885→   885→        value ? 'bg-purple-haze-500' : 'bg-silver-700'
+   886→   886→      } ${disabled ? 'opacity-40 cursor-not-allowed' : ''}`}
+   887→   887→    >
+   888→   888→      <span
+   889→   889→        className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white transition-transform ${
+   890→   890→          value ? 'translate-x-6' : ''
+   891→   891→        }`}
+   892→   892→      />
+   893→   893→    </button>
+   894→   894→  )
+   895→   895→}
+   896→   896→
+   897→   897→function formatBytes(bytes: number): string {
+   898→   898→  if (bytes === 0) return '0 B'
+   899→   899→  const k = 1024
+   900→   900→  const sizes = ['B', 'KB', 'MB', 'GB', 'TB']
+   901→   901→  const i = Math.floor(Math.log(bytes) / Math.log(k))
+   902→   902→  return `${(bytes / Math.pow(k, i)).toFixed(1)} ${sizes[i]}`
+   903→   903→}
+   904→   904→

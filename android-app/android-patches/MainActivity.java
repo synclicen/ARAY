@@ -24,6 +24,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(Camera2NativePlugin.class);
         // v4.7.47: Register UVC camera plugin for USB capture card (libuvccamera)
         registerPlugin(UVCCameraNativePlugin.class);
+        // v4.8.0: Register PTP camera plugin for direct USB DSLR access (no capture card)
+        // Talks PTP protocol over USB Host API — supports Canon/Nikon/Sony/Fuji/etc.
+        registerPlugin(PTPCameraNativePlugin.class);
 
         super.onCreate(savedInstanceState);
 

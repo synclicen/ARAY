@@ -30,6 +30,37 @@ export function SettingsPage() {
   const [usbCameras, setUsbCameras] = useState<Array<{ id: string; label: string }>>([])
   const [scanning, setScanning] = useState(false)
 
+  // v4.8.0: Direct USB DSLR (PTP protocol) — DSLR connected directly via USB cable,
+  // no capture card. Uses PTPCameraNative plugin (Android) / stub (Electron).
+  const [ptpCameras, setPtpCameras] = useState<Array<{ id: string; label: string; vendor?: string }>>([])
+  const [scanningPtp, setScanningPtp] = useState(false)
+
+  const refreshPtpCameras = useCallback(async () => {
+    const cap = (window as any).Capacitor
+    if (!cap?.Plugins?.PTPCameraNative) return
+    try {
+      try { await cap.Plugins.PTPCameraNative.initCamera({}) } catch (e) {}
+      await new Promise(r => setTimeout(r, 400))
+      const result = await cap.Plugins.PTPCameraNative.enumerateCameras()
+      const cams: Array<{ id: string; label: string; vendor?: string }> = (result.cameras || []).map((c: any) => ({
+        id: String(c.id ?? ''),
+        label: String(c.label ?? 'DSLR'),
+        vendor: c.vendor_name ? String(c.vendor_name) : undefined
+      }))
+      setPtpCameras(cams)
+      console.log('[Settings] PTP cameras refreshed:', cams.length, cams)
+    } catch (e) {
+      console.warn('[Settings] refreshPtpCameras failed:', e)
+    }
+  }, [])
+
+  // Auto-enumerate on mount so a previously-selected PTP DSLR re-appears in dropdown
+  useEffect(() => {
+    if ((window as any).aray?.isAndroid) {
+      refreshPtpCameras()
+    }
+  }, [refreshPtpCameras])
+
   const refreshUsbCameras = useCallback(async () => {
     const cap = (window as any).Capacitor
     if (!cap?.Plugins?.UVCCameraNative) return
@@ -165,6 +196,159 @@ export function SettingsPage() {
           <h3 className="font-semibold">Photo Booth Settings</h3>
         </div>
         <div className="space-y-4">
+          {/* v4.8.0: Camera SOURCE selector — chooses which capture pipeline Booth uses.
+              - 'builtin'         : webcam / getUserMedia (default — backward compat)
+              - 'uvc_capture_card': USB capture card via UVCCameraNative (HDMI→USB)
+              - 'ptp_dslr'        : Direct USB DSLR via PTP protocol (USB cable to camera)
+
+              This is the top-level camera mode switch. Lower-level dropdowns (Camera, USB
+              Capture Card, Direct USB DSLR) control the device id within the chosen source. */}
+          <SettingRow
+            icon={<SwitchCamera className="w-4 h-4" />}
+            label="Camera source"
+            hint="Pilih jenis kamera: bawaan, USB capture card, atau Direct USB DSLR (kabel USB langsung ke kamera)."
+          >
+            <select
+              className="aray-input w-full sm:w-auto sm:max-w-[280px]"
+              value={settings.camera_source ?? 'builtin'}
+              onChange={async (e) => {
+                const val = e.target.value as 'builtin' | 'uvc_capture_card' | 'ptp_dslr'
+                // When switching sources, reset device_id so stale state from another
+                // source doesn't get applied. User will re-select within the new source.
+                await updateSettings({
+                  camera_source: val,
+                  camera_device_id: null
+                })
+                // Close any open native cameras from other sources
+                const cap = (window as any).Capacitor
+                if (cap?.Plugins?.UVCCameraNative) {
+                  try { await cap.Plugins.UVCCameraNative.closeCamera() } catch {}
+                }
+                if (cap?.Plugins?.PTPCameraNative) {
+                  try { await cap.Plugins.PTPCameraNative.closeCamera() } catch {}
+                }
+              }}
+            >
+              <option value="builtin">Built-in camera (webcam / front / back)</option>
+              <option value="uvc_capture_card">USB Capture Card (DSLR via HDMI→USB)</option>
+              <option value="ptp_dslr">Direct USB DSLR (USB cable — no capture card)</option>
+            </select>
+          </SettingRow>
+
+          {/* v4.8.0: Direct USB DSLR — PTP protocol scan + select.
+              Only shown when camera_source = 'ptp_dslr' so existing users see no UI change. */}
+          {settings.camera_source === 'ptp_dslr' && (
+            <SettingRow
+              icon={<Camera className="w-4 h-4" />}
+              label="Direct USB DSLR"
+              hint="Scan DSLR yang terhubung langsung via kabel USB (PTP). Pilih kamera, lalu buka Booth."
+            >
+              <div className="space-y-2 w-full">
+                <button
+                  onClick={async () => {
+                    const cap = (window as any).Capacitor
+                    if (!cap?.Plugins?.PTPCameraNative) {
+                      alert(
+                        'Plugin PTPCameraNative tidak tersedia di perangkat ini.\n\n' +
+                        'Pastikan Anda menggunakan ARAY Android v1.0.24 atau yang lebih baru.\n' +
+                        'Fitur Direct USB DSLR hanya didukung di Android (USB Host API).\n\n' +
+                        'Pada Windows/Electron: gunakan "USB Capture Card" sebagai gantinya.'
+                      )
+                      return
+                    }
+                    setScanningPtp(true)
+                    try {
+                      await cap.Plugins.PTPCameraNative.initCamera({})
+                      await new Promise(r => setTimeout(r, 600))
+                      const result = await cap.Plugins.PTPCameraNative.enumerateCameras()
+                      const cams: Array<{ id: string; label: string; vendor?: string }> =
+                        (result.cameras || []).map((c: any) => ({
+                          id: String(c.id ?? ''),
+                          label: String(c.label ?? 'DSLR'),
+                          vendor: c.vendor_name ? String(c.vendor_name) : undefined
+                        }))
+                      console.log('[Settings] PTP DSLRs found:', cams.length, cams)
+                      setPtpCameras(cams)
+
+                      if (cams.length === 0) {
+                        alert(
+                          'Tidak ada DSLR terdeteksi via PTP.\n\n' +
+                          'Pastikan:\n' +
+                          '1. DSLR menyala (bukan mode viewfinder, mode Live View atau PTP/MTP)\n' +
+                          '2. Kabel USB data terhubung dari DSLR ke HP (bukan kabel power-only)\n' +
+                          '3. Di menu DSLR, set "USB Connection" = PTP atau "MTP & PTP"\n' +
+                          '4. Cabut device USB lain yang mungkin mengganggu enumerasi\n\n' +
+                          'Tip: beberapa DSLR Canon butuh set "Wi-Fi/NFC: Disable" supaya USB PTP jalan.'
+                        )
+                      } else {
+                        const labels = cams.map((c, i) => `${i + 1}. ${c.label}`).join('\n')
+                        const choice = prompt(
+                          `Ditemukan ${cams.length} DSLR via PTP:\n\n${labels}\n\nKetik nomor (1-${cams.length}):`
+                        )
+                        if (choice) {
+                          const idx = parseInt(choice) - 1
+                          if (idx >= 0 && idx < cams.length) {
+                            const cam = cams[idx]
+                            // Save as the active PTP device
+                            await updateSettings({
+                              camera_source: 'ptp_dslr',
+                              camera_device_id: cam.id,
+                              camera_facing: 'environment',
+                              camera_mirror: false
+                            })
+                            // Open PTP session (best-effort — Booth will retry on its own)
+                            try {
+                              await cap.Plugins.PTPCameraNative.requestPermission({ deviceId: cam.id })
+                              await cap.Plugins.PTPCameraNative.openCamera({ deviceId: cam.id })
+                              alert(
+                                `DSLR siap digunakan: ${cam.label}\n\n` +
+                                `Sesi PTP terbuka. Buka tab Booth untuk mulai memotret.\n` +
+                                `Live view otomatis aktif jika didukung kamera (Canon EOS / Nikon DSLR).`
+                              )
+                            } catch (e: any) {
+                              console.warn('[Settings] PTP openCamera failed (Booth will retry):', e)
+                              alert(
+                                `Kamera dipilih: ${cam.label}\n\n` +
+                                `Sesi PTP belum bisa dibuka otomatis (${e?.message || e}).\n` +
+                                `Buka tab Booth — ARAY akan retry membuka kamera di sana.\n\n` +
+                                `Tip: pastikan dialog permission USB di-allow.`
+                              )
+                            }
+                          } else {
+                            alert('Nomor tidak valid.')
+                          }
+                        }
+                      }
+                    } catch (e: any) {
+                      alert('PTP scan error: ' + (e?.message || e))
+                    } finally {
+                      setScanningPtp(false)
+                    }
+                  }}
+                  disabled={scanningPtp}
+                  className="aray-btn-gold w-full text-sm"
+                >
+                  {scanningPtp ? 'Scanning DSLR...' : 'Scan & Pilih DSLR (USB)'}
+                </button>
+
+                {ptpCameras.length > 0 && (
+                  <div className="text-xs text-silver-400 leading-relaxed">
+                    Terdeteksi: {ptpCameras.map((c) => c.label).join(', ')}
+                  </div>
+                )}
+                {settings.camera_device_id && settings.camera_source === 'ptp_dslr' && (
+                  <div className="text-xs text-gold-300">
+                    Aktif: {ptpCameras.find((c) => c.id === settings.camera_device_id)?.label || settings.camera_device_id}
+                  </div>
+                )}
+                <div className="text-xs text-silver-500 leading-relaxed mt-1">
+                  Tip DSLR: set koneksi USB ke <strong>PTP</strong> (bukan Mass Storage).
+                  Untuk Canon EOS: nonaktifkan Wi-Fi/NFC. Untuk Nikon: aktifkan "Live View" di kamera.
+                </div>
+              </div>
+            </SettingRow>
+          )}
+
           {/* v4.7.46: Camera selector — Front, Back, + USB cameras via Camera2Native */}
           <SettingRow
             icon={<SwitchCamera className="w-4 h-4" />}

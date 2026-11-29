@@ -42,6 +42,16 @@ function getUVCCameraNative(): any {
   return cap.Plugins.UVCCameraNative || null
 }
 
+// v4.8.0: Helper for PTPCameraNative plugin — direct USB DSLR via PTP protocol.
+// DSLR connected via USB cable (no capture card). Plugin uses Android USB Host API.
+// Used when settings.camera_source === 'ptp_dslr'.
+function getPTPCameraNative(): any {
+  if (typeof window === 'undefined') return null
+  const cap = (window as any).Capacitor
+  if (!cap || !cap.Plugins) return null
+  return cap.Plugins.PTPCameraNative || null
+}
+
 import { ArayButton, ArayBadge, ArayLogo } from '../components/ui'
 import { useEventStore } from '../stores/events'
 import { useMediaStore } from '../stores/media'
@@ -119,6 +129,14 @@ export function BoothPage() {
   // Saat true: preview di-render oleh native TextureView (di belakang WebView),
   // captureFrame() harus pakai UVCCameraNative.capturePhoto() (bukan <video> drawImage).
   const uvcActiveRef = useRef<boolean>(false)
+  // v4.8.0: Track apakah PTP (Direct USB DSLR) sedang aktif.
+  // Saat true: live view di-render via PTPCameraNative.getLiveViewFrame() dipoll ke
+  // canvas (bila didukung kamera). captureFrame() pakai PTPCameraNative.capturePhoto().
+  const ptpActiveRef = useRef<boolean>(false)
+  // v4.8.0: Polling handle untuk PTP live view (setInterval id).
+  const ptpLiveViewTimerRef = useRef<any>(null)
+  // v4.8.0: PTP live view state — {supported, enabled} dari getLiveViewFrame() terakhir.
+  const [ptpLiveViewActive, setPtpLiveViewActive] = useState(false)
   // v4.7.56: Guard against startCamera re-entry. When settings change (aspect_ratio,
   // camera_device_id, etc), startCamera is recreated → greeting effect re-runs →
   // calls startCamera() again. For UVC, streamRef is always null so the old guard
@@ -287,6 +305,20 @@ export function BoothPage() {
       setUvcPreviewReady(false)
       document.body.classList.remove('aray-uvc-active')
     }
+    // v4.8.0: Close PTP DSLR session + stop live view poller
+    if (ptpActiveRef.current) {
+      // Stop live view poller first
+      if (ptpLiveViewTimerRef.current) {
+        try { clearInterval(ptpLiveViewTimerRef.current) } catch {}
+        ptpLiveViewTimerRef.current = null
+      }
+      const ptp = getPTPCameraNative()
+      if (ptp) {
+        try { ptp.closeCamera({}).catch(() => {}) } catch (e) {}
+      }
+      ptpActiveRef.current = false
+      setPtpLiveViewActive(false)
+    }
     // v4.7.56: Reset starting guard so next startCamera can proceed
     cameraStartingRef.current = false
   }, [])
@@ -336,6 +368,102 @@ export function BoothPage() {
     }
   }, [])
 
+  // v4.8.0: PTP live view poller — fetches a JPEG frame from the DSLR every ~100ms
+  // and draws it onto the <video> replacement canvas. Stops when component unmounts
+  // or when stopCamera() is called. If the DSLR doesn't support live view, the poller
+  // auto-exits after the first unsupported response — capture-only mode remains active.
+  const startPtpLiveViewPoller = useCallback((ptpPlugin: any) => {
+    // Clear any existing poller
+    if (ptpLiveViewTimerRef.current) {
+      try { clearInterval(ptpLiveViewTimerRef.current) } catch {}
+      ptpLiveViewTimerRef.current = null
+    }
+    let consecutiveFailures = 0
+    let firstFrame = true
+    const poll = async () => {
+      if (!ptpActiveRef.current) {
+        // PTP session closed — stop poller
+        if (ptpLiveViewTimerRef.current) {
+          try { clearInterval(ptpLiveViewTimerRef.current) } catch {}
+          ptpLiveViewTimerRef.current = null
+        }
+        return
+      }
+      try {
+        const result: any = await ptpPlugin.getLiveViewFrame({})
+        if (result?.ok && result?.base64) {
+          consecutiveFailures = 0
+          if (firstFrame || !ptpLiveViewActive) {
+            firstFrame = false
+            setPtpLiveViewActive(true)
+          }
+          // Draw onto canvas (use canvasRef if available, else create hidden canvas)
+          const canvas = canvasRef.current
+          if (canvas) {
+            const img = new Image()
+            img.onload = () => {
+              try {
+                // Match aspect ratio of canvas to live-view image to avoid stretch
+                const w = img.width
+                const h = img.height
+                if (canvas.width !== w || canvas.height !== h) {
+                  canvas.width = w
+                  canvas.height = h
+                }
+                const ctx = canvas.getContext('2d')
+                if (!ctx) return
+                // Apply mirror if user wants (DSLR mirror is unusual, default off)
+                if (mirror) { ctx.setTransform(-1, 0, 0, 1, w, 0) }
+                else { ctx.setTransform(1, 0, 0, 1, 0, 0) }
+                // Apply cinematic filter
+                if (activeFilter.canvasFilter !== 'none') ctx.filter = activeFilter.canvasFilter
+                ctx.drawImage(img, 0, 0, w, h)
+                ctx.filter = 'none'
+                ctx.setTransform(1, 0, 0, 1, 0, 0)
+              } catch (e) { /* ignore draw errors */ }
+            }
+            img.onerror = () => { /* skip frame */ }
+            img.src = `data:image/jpeg;base64,${result.base64}`
+          }
+        } else if (result?.supported === false) {
+          // DSLR doesn't support live view (e.g., older models / some Sony cameras).
+          // Stop poller gracefully — user operates in capture-only mode.
+          console.log('[ARAY] PTP live view not supported — capture-only mode')
+          if (ptpLiveViewTimerRef.current) {
+            try { clearInterval(ptpLiveViewTimerRef.current) } catch {}
+            ptpLiveViewTimerRef.current = null
+          }
+          setPtpLiveViewActive(false)
+        } else if (result?.enabled === false) {
+          // Live view supported but not enabled on camera — nudge user once.
+          if (firstFrame) {
+            firstFrame = false
+            console.warn('[ARAY] PTP live view supported but disabled — turn on Live View in DSLR menu')
+          }
+          consecutiveFailures++
+        } else {
+          consecutiveFailures++
+        }
+        // If too many consecutive failures, pause poller (camera busy / disconnected)
+        if (consecutiveFailures > 30) {
+          console.warn('[ARAY] PTP live view: 30 consecutive failures — pausing poller')
+          if (ptpLiveViewTimerRef.current) {
+            try { clearInterval(ptpLiveViewTimerRef.current) } catch {}
+            ptpLiveViewTimerRef.current = null
+          }
+          setPtpLiveViewActive(false)
+        }
+      } catch (e) {
+        consecutiveFailures++
+        // Don't log every error — too noisy
+      }
+    }
+    // Initial poll immediately
+    poll()
+    // Then poll every 100ms (~10fps live view)
+    ptpLiveViewTimerRef.current = setInterval(poll, 100)
+  }, [mirror, activeFilter, ptpLiveViewActive])
+
   const startCamera = useCallback(async () => {
     // v4.7.56: CRITICAL — guard against re-entry.
     // When settings change (e.g. aspect_ratio), startCamera is recreated (it has
@@ -352,6 +480,11 @@ export function BoothPage() {
       console.log('[ARAY] UVC camera already active — skipping startCamera')
       return true
     }
+    // v4.8.0: PTP camera already active — skip startCamera
+    if (ptpActiveRef.current) {
+      console.log('[ARAY] PTP DSLR already active — skipping startCamera')
+      return true
+    }
     if (streamRef.current) {
       console.log('[ARAY] getUserMedia stream already active — skipping startCamera')
       return true
@@ -363,6 +496,77 @@ export function BoothPage() {
       // v4.7.56: The guards above already ensure streamRef.current and uvcActiveRef
       // are false/null at this point. No need to clean up here.
       uvcActiveRef.current = false
+      // v4.8.0: Also reset PTP state on each startCamera cycle.
+      ptpActiveRef.current = false
+      setPtpLiveViewActive(false)
+
+      // ─────────────────────────────────────────────────────────────
+      // v4.8.0: PTP (Direct USB DSLR) routing — PRIORITAS PERTAMA jika camera_source='ptp_dslr'.
+      // DSLR dihubungkan langsung via USB cable (PTP protocol, USB class 6).
+      // Menggunakan PTPCameraNative plugin: openCamera → optional live view polling.
+      // JANGAN jatuh ke getUserMedia — DSLR PTP tidak terlihat oleh WebView.
+      // ─────────────────────────────────────────────────────────────
+      if (settings?.camera_source === 'ptp_dslr') {
+        const ptp = getPTPCameraNative()
+        const targetId = settings?.camera_device_id
+        if (!ptp) {
+          setError(
+            'Direct USB DSLR dipilih tapi plugin PTPCameraNative tidak tersedia.\n\n' +
+            'Plugin hanya ada di ARAY Android v1.0.24+.\n' +
+            'Pada Windows/Electron: buka Settings → Camera source → USB Capture Card.'
+          )
+          setPhase('error')
+          return false
+        }
+        if (!targetId) {
+          setError(
+            'Belum ada DSLR yang dipilih.\n\n' +
+            'Buka Settings → Camera source = "Direct USB DSLR" → tap "Scan & Pilih DSLR (USB)".'
+          )
+          setPhase('error')
+          return false
+        }
+        console.log('[ARAY] PTP DSLR selected:', targetId, '→ opening PTP session')
+        try { await ptp.initCamera({}) } catch (e) {
+          console.warn('[ARAY] PTP initCamera (no-op if already):', e)
+        }
+        // Best-effort: ensure USB permission (plugin may have already prompted)
+        try { await ptp.requestPermission({ deviceId: targetId }) } catch (e) {
+          console.warn('[ARAY] PTP requestPermission (ignored if already granted):', e)
+        }
+        // Open PTP session — retry up to 3x
+        let ptpOpenOk = false
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          try {
+            await ptp.openCamera({ deviceId: targetId })
+            console.log(`[ARAY] PTP openCamera attempt ${attempt} OK`)
+            ptpOpenOk = true
+            break
+          } catch (e: any) {
+            console.warn(`[ARAY] PTP openCamera attempt ${attempt} failed:`, e)
+            // Permission may have just been granted; give Android a beat
+            await new Promise(r => setTimeout(r, 800))
+          }
+        }
+        if (!ptpOpenOk) {
+          setError(
+            `Tidak bisa membuka sesi PTP dengan DSLR.\n\n` +
+            `Device: ${targetId}\n\n` +
+            `Kemungkinan:\n` +
+            `1. Permission USB belum di-allow — cabut & coba lagi, approve dialog.\n` +
+            `2. DSLR sedang sibuk (image review tampil, AF hunting) — tutup overlay info.\n` +
+            `3. Aplikasi lain sedang pegang USB (Camera Connect, dll) — tutup dulu.\n` +
+            `4. DSLR di mode Mass Storage — ganti ke PTP / "MTP & PTP" di menu USB.`
+          )
+          setPhase('error')
+          return false
+        }
+        ptpActiveRef.current = true
+        console.log('[ARAY] PTP session active — starting live-view poller')
+        // Try live view: poll getLiveViewFrame() at ~10fps. If unsupported, capture-only mode.
+        startPtpLiveViewPoller(ptp)
+        return true
+      }
 
       // ─────────────────────────────────────────────────────────────
       // v4.7.52: UVC camera detection — PRIORITAS PERTAMA.
@@ -579,6 +783,11 @@ export function BoothPage() {
       console.log('[ARAY] switchCamera blocked — UVC camera active (no front/back)')
       return
     }
+    // v4.8.0: Block switch when PTP DSLR active — DSLR has no front/back concept
+    if (ptpActiveRef.current) {
+      console.log('[ARAY] switchCamera blocked — PTP DSLR active (no front/back)')
+      return
+    }
     switchingRef.current = true
 
     try {
@@ -614,6 +823,63 @@ export function BoothPage() {
   // atau via <video> drawImage (kamera built-in / webcam).
   // Return type Promise<{full, thumb} | null>.
   const captureFrame = useCallback(async (): Promise<{ full: string; thumb: string } | null> => {
+    // ─── PTP path (Direct USB DSLR): capture via PTPCameraNative.capturePhoto() ───
+    // v4.8.0: DSLR connected directly via USB cable (no capture card).
+    // Plugin sends PTP InitiateCapture + GetObject → returns base64 JPEG at full camera resolution.
+    if (ptpActiveRef.current) {
+      const ptp = getPTPCameraNative()
+      if (!ptp) {
+        console.error('[ARAY] PTP active but plugin not available')
+        return null
+      }
+      try {
+        const result: any = await ptp.capturePhoto({})
+        const base64: string | undefined = result?.base64
+        if (!base64) {
+          console.error('[ARAY] PTP capturePhoto returned no base64:', result)
+          return null
+        }
+        const fullDataUrl = `data:image/jpeg;base64,${base64}`
+
+        // Generate thumbnail by drawing full image into small canvas.
+        const thumbDataUrl = await new Promise<string>((resolve) => {
+          const img = new Image()
+          img.onload = () => {
+            try {
+              const dims = aspectDims[currentAspectRatio] || aspectDims['9:16']
+              const thumbW = 320
+              const thumbH = Math.round(320 * dims.h / dims.w)
+              const tc = document.createElement('canvas')
+              tc.width = thumbW; tc.height = thumbH
+              const tctx = tc.getContext('2d')
+              if (!tctx) { resolve(fullDataUrl); return }
+              // Cover-fit
+              const ir = img.width / img.height
+              const cr = thumbW / thumbH
+              let sx = 0, sy = 0, sw = img.width, sh = img.height
+              if (ir > cr) { sw = img.height * cr; sx = (img.width - sw) / 2 }
+              else { sh = img.width / cr; sy = (img.height - sh) / 2 }
+              if (mirror) { tctx.translate(thumbW, 0); tctx.scale(-1, 1) }
+              if (activeFilter.canvasFilter !== 'none') tctx.filter = activeFilter.canvasFilter
+              tctx.drawImage(img, sx, sy, sw, sh, 0, 0, thumbW, thumbH)
+              tctx.setTransform(1, 0, 0, 1, 0, 0)
+              tctx.filter = 'none'
+              resolve(tc.toDataURL('image/jpeg', 0.8))
+            } catch (e) {
+              console.warn('[ARAY] PTP thumbnail gen failed:', e)
+              resolve(fullDataUrl)
+            }
+          }
+          img.onerror = () => resolve(fullDataUrl)
+          img.src = fullDataUrl
+        })
+        return { full: fullDataUrl, thumb: thumbDataUrl }
+      } catch (e) {
+        console.error('[ARAY] PTP capturePhoto failed:', e)
+        return null
+      }
+    }
+
     // ─── UVC path: capture via native plugin (TextureView bitmap) ───
     if (uvcActiveRef.current) {
       const uvc = getUVCCameraNative()
@@ -845,7 +1111,21 @@ export function BoothPage() {
     const templateFilter = template.filterCss || ''
     const combinedFilter = (camFilter + ' ' + templateFilter).trim()
 
-    console.log('[Booth] startRecording — template:', template.id, 'duration:', duration, 'motion:', template.motionType, 'filter:', filter.id, 'uvc:', uvcActiveRef.current)
+    console.log('[Booth] startRecording — template:', template.id, 'duration:', duration, 'motion:', template.motionType, 'filter:', filter.id, 'uvc:', uvcActiveRef.current, 'ptp:', ptpActiveRef.current)
+
+    // v4.8.0: PTP / Direct USB DSLR — DSLRs do not support real-time video capture via PTP.
+    // Block video recording and inform the user. Photo booth mode is the correct path.
+    if (ptpActiveRef.current) {
+      setError(
+        'Mode video tidak didukung dengan Direct USB DSLR.\n\n' +
+        'DSLR via PTP hanya bisa capture foto (bukan video real-time).\n\n' +
+        'Solusi:\n' +
+        '1. Untuk video: ganti Camera source ke Built-in atau USB Capture Card di Settings.\n' +
+        '2. Atau pakai mode Photo Only di Settings → Shared Settings → Booth mode.'
+      )
+      setPhase('error')
+      return
+    }
 
     try {
       const canvas = document.createElement('canvas')
@@ -1481,8 +1761,8 @@ export function BoothPage() {
       if (uvc) { try { uvc.showPreview({}).catch(() => {}) } catch (e) {} }
       return
     }
-    if (phase === 'greeting' && !streamRef.current && !uvcActiveRef.current) {
-      console.log('[Booth] Greeting: starting camera (streamRef null, uvcActive false)')
+    if (phase === 'greeting' && !streamRef.current && !uvcActiveRef.current && !ptpActiveRef.current) {
+      console.log('[Booth] Greeting: starting camera (streamRef null, uvcActive false, ptpActive false)')
       startCamera()
       enumerateCameras()  // v4.7.41: list cameras saat greeting
       // v4.6.8: Trigger event session lock — grace period 72 jam aktif
@@ -1532,6 +1812,11 @@ export function BoothPage() {
               console.log('[Booth] UVC active on resume — no restart needed (UVC manages own lifecycle)')
               return
             }
+            // v4.8.0: PTP DSLR manages its own USB session; don't restart on resume.
+            if (ptpActiveRef.current) {
+              console.log('[Booth] PTP DSLR active on resume — no restart needed')
+              return
+            }
             console.log('[Booth] Camera stream dead after resume — restarting')
             stopCamera()
             setTimeout(() => { startCamera() }, 200)
@@ -1540,6 +1825,11 @@ export function BoothPage() {
           // v4.7.64: Don't restart UVC on resume — it's still active
           if (uvcActiveRef.current) {
             console.log('[Booth] UVC still active on resume — no restart')
+            return
+          }
+          // v4.8.0: Don't restart PTP on resume — DSLR session is still active
+          if (ptpActiveRef.current) {
+            console.log('[Booth] PTP still active on resume — no restart')
             return
           }
           console.log('[Booth] No stream after resume — starting camera')
@@ -2179,11 +2469,28 @@ export function BoothPage() {
   }
 
   return (
-    <div className={`h-full w-full relative overflow-hidden ${uvcActive ? 'bg-transparent' : 'bg-black'}`}>
-      <canvas ref={canvasRef} className="hidden" />
+    <div className={`h-full w-full relative overflow-hidden ${uvcActive || ptpLiveViewActive ? (uvcActive ? 'bg-transparent' : 'bg-black') : 'bg-black'}`}>
+      <canvas
+        ref={canvasRef}
+        className={
+          // v4.8.0: When PTP live view is active, the canvas is the primary preview surface
+          // (PTPCameraNative.getLiveViewFrame draws here every ~100ms). Otherwise hidden —
+          // getUserMedia path draws on-demand only at capture time.
+          ptpLiveViewActive
+            ? `absolute inset-0 w-full h-full object-contain ${mirror ? 'scale-x-[-1]' : ''}`
+            : 'hidden'
+        }
+        style={{
+          filter: activeFilter.css,
+          aspectRatio: currentAspectRatio.replace(':', ' / '),
+          maxWidth: '100%',
+          maxHeight: '100%'
+        }}
+      />
 
       {/* Camera video — ALWAYS rendered (for getUserMedia path).
           v4.7.52: When UVC active, hide the <video> element entirely.
+          v4.8.0: When PTP live view is active, hide <video> — canvas takes over.
           v4.7.96: Video maintains aspect ratio — object-contain for letterbox, not object-cover.
           In landscape, video centered with letterbox bars if ratio differs from screen. */}
       <div className={`absolute inset-0 flex items-center justify-center overflow-hidden ${uvcActive ? 'bg-transparent' : 'bg-black'}`}>
@@ -2193,7 +2500,7 @@ export function BoothPage() {
           playsInline
           muted
           className={`object-cover ${mirror ? 'scale-x-[-1]' : ''} ${
-            uvcActive ? 'hidden' : (phase === 'preview' || phase === 'countdown' || phase === 'flash' || phase === 'greeting' ? 'opacity-100' : 'opacity-0 pointer-events-none')
+            uvcActive || ptpLiveViewActive ? 'hidden' : (phase === 'preview' || phase === 'countdown' || phase === 'flash' || phase === 'greeting' ? 'opacity-100' : 'opacity-0 pointer-events-none')
           }`}
           style={{
             filter: activeFilter.css,
@@ -2600,7 +2907,7 @@ export function BoothPage() {
                 size="xl"
                 icon={mode === 'video' ? <Video className="w-5 h-5" /> : <Sparkles className="w-5 h-5" />}
                 onClick={async () => {
-                  if (!streamRef.current && !uvcActiveRef.current) {
+                  if (!streamRef.current && !uvcActiveRef.current && !ptpActiveRef.current) {
                     const ok = await startCamera()
                     if (!ok) return
                   }
@@ -3025,7 +3332,7 @@ export function BoothPage() {
                     setLastFlash(false)
                     setHidePalmTrigger(false)
                     ;(window as any).__aray_current_session_id = undefined
-                    if (streamRef.current || uvcActiveRef.current) {
+                    if (streamRef.current || uvcActiveRef.current || ptpActiveRef.current) {
                       setPhase('preview')
                     } else {
                       setPhase('greeting')
