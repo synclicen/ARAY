@@ -621,3 +621,64 @@ Stage Summary:
 - Electron/Windows: stub provider — users guided to use "USB Capture Card" instead
 - Zero breaking changes — existing 'builtin' default preserves 100% of prior behavior
 - Next: build APK + Windows installer (parallel builds via GitHub Actions)
+
+---
+Task ID: build-v480-push-and-release
+Agent: main
+Task: Push, commit, dan build v4.8.0. Kawal sampai berhasil. Sediakan link download.
+
+Work Log:
+- User: "push, commit, dan build. kawal sampai berhasil. sediakan link latest update
+  yang bisa saya gunakan untuk download dan install"
+
+GIT OPERATIONS:
+- Commit 615cac5: feat(v4.8.0): Direct USB DSLR — PTP protocol, no capture card needed
+  - 17 files changed, 4519 insertions, 12 deletions
+- Tag v4.8.0 (Windows installer trigger)
+- Tag android-v1.0.130 (Android APK trigger)
+- Push origin main + both tags
+
+PARALLEL BUILD RESULTS (Round 1):
+- Windows v4.8.0 (Run 46216016195): SUCCESS in 88s — 5 assets
+- Android v1.0.130 (Run 46216016206): FAILURE in 52s — compile error
+
+ANDROID BUILD FAILURE ROOT CAUSE:
+- MainActivity.java line 29: registerPlugin(PTPCameraNativePlugin.class)
+- Compiler error: cannot find symbol class PTPCameraNativePlugin
+- Root cause: workflow .github/workflows/build-android.yml copies
+  MainActivity.java but did NOT copy PTPCameraNativePlugin.java from
+  android-patches/ to android/app/src/main/java/com/aray/booth/
+- Existing workflow already had cp steps for DriveBackupPlugin.java,
+  Camera2NativePlugin.java, UVCCameraNativePlugin.java — just missing
+  the PTP plugin step.
+
+FIX:
+- Commit babd829: "fix(android-v1.0.130): workflow copies PTPCameraNativePlugin.java"
+- Added 6-line cp block in build-android.yml after UVCCameraNativePlugin copy step
+- Delete old tag android-v1.0.130, create new tag android-v1.0.131, push
+
+ANDROID BUILD ROUND 2 (v1.0.131):
+- Run 46216413996: SUCCESS in ~191s (~3 min)
+- All compile + assembleDebug + assembleRelease + signing + release upload steps passed
+
+FINAL RELEASE ASSETS:
+- Windows v4.8.0 (5 assets, 97 MB installer):
+  - ARAY-Setup-4.8.0.exe (97 MB) — NSIS installer (recommended)
+  - ARAY-Portable-4.8.0.exe (97 MB) — portable, no install
+  - ARAY-Setup-4.8.0.exe.blockmap (0.1 MB) — delta update metadata
+  - ARAY-Setup-4.8.0.zip (127 MB) — zip distribusi
+  - latest.yml — auto-update manifest
+  - Release URL: https://github.com/synclicen/ARAY/releases/tag/v4.8.0
+
+- Android v1.0.131 (2 APKs):
+  - ARAY-Android-1.0.131-release.apk (26 MB) — release-signed (recommended)
+  - ARAY-Android-1.0.131-debug.apk (29 MB) — debug build
+  - Release URL: https://github.com/synclicen/ARAY/releases/tag/android-v1.0.131
+
+Stage Summary:
+- v4.8.0 Windows installer: https://github.com/synclicen/ARAY/releases/tag/v4.8.0
+- android-v1.0.131 APK: https://github.com/synclicen/ARAY/releases/tag/android-v1.0.131
+- Direct USB DSLR feature live di kedua release (Android = full impl, Windows = stub)
+- Untuk fitur Direct USB DSLR: gunakan Android APK v1.0.131
+- Untuk Windows v4.8.0: pakai USB Capture Card (Direct USB DSLR belum diimplementasikan
+  di Electron — Phase 2 akan tambah libusb bindings)
