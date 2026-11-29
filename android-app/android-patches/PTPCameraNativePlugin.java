@@ -697,23 +697,46 @@ public class PTPCameraNativePlugin extends Plugin {
     // PTP protocol implementation
     // ═════════════════════════════════════════════════════════════════
 
-    /** Build a PTP command container and send it over the OUT endpoint. */
+    /**
+     * Build a PTP command container and send it over the OUT endpoint.
+     *
+     * PTP Container structure (ISO 15740):
+     *   Offset  Field           Size    Description
+     *   0       Length          UINT32  Total container length in bytes (header + params)
+     *   4       Type            UINT16  1=Command, 2=Data, 3=Response
+     *   6       Code            UINT16  Operation code (e.g. 0x1002 OpenSession)
+     *   8       TransactionID   UINT32  Incremental transaction identifier
+     *   12      Parameters      UINT32[N] (N = 0..5)
+     *
+     * Header = 12 bytes. Total = 12 + 4*nParams.
+     *
+     * v4.8.2 CRITICAL FIX: previous version used putShort for Length (2 bytes) instead of
+     * putInt (4 bytes), and allocated 8 + nParams*4 instead of 12 + nParams*4. This caused
+     * (a) buffer overflow by 2 bytes, (b) malformed PTP packets that all DSLRs (especially
+     * Sony) reject. Canon/Nikon sometimes tolerated the corruption; Sony strictly rejects.
+     */
     private int sendCommand(int operation, int[] params) {
         if (connection == null || endpointOut == null) return -1;
         int nParams = (params == null) ? 0 : Math.min(params.length, 5);
-        int size = 4 + 2 + 2 + nParams * 4; // length + type + op + params
+        int size = 12 + nParams * 4; // length(4) + type(2) + code(2) + txid(4) + params
         ByteBuffer buf = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN);
-        buf.putShort((short) size);          // container length
-        buf.putShort((short) PTP_CONTAINER_TYPE_COMMAND);
-        buf.putShort((short) operation);
-        buf.putInt(++sessionTransactionId);  // transaction id
+        buf.putInt(size);                                // container length (UINT32)
+        buf.putShort((short) PTP_CONTAINER_TYPE_COMMAND); // type (UINT16)
+        buf.putShort((short) operation);                  // code (UINT16)
+        buf.putInt(++sessionTransactionId);               // transaction id (UINT32)
         for (int i = 0; i < nParams; i++) buf.putInt(params[i]);
         byte[] payload = buf.array();
+        Log.d(TAG, "PTP send: op=0x" + Integer.toHexString(operation) + " size=" + size + " txid=" + sessionTransactionId);
         int written = connection.bulkTransfer(endpointOut, payload, payload.length, 3000);
         return written;
     }
 
-    /** Read a PTP response container from the IN endpoint. */
+    /**
+     * Read a PTP response container from the IN endpoint.
+     *
+     * v4.8.2 CRITICAL FIX: Length field is UINT32 (4 bytes), not UINT16 (2 bytes).
+     * Previous version used getShort for Length → wrong parsing → wrong param count.
+     */
     private PtpResponse readResponse(int timeoutMs) {
         PtpResponse r = new PtpResponse();
         if (connection == null || endpointIn == null) {
@@ -723,18 +746,25 @@ public class PTPCameraNativePlugin extends Plugin {
         int n = connection.bulkTransfer(endpointIn, buf, buf.length, timeoutMs);
         if (n < 12) { r.code = -2; return r; }
         ByteBuffer bb = ByteBuffer.wrap(buf, 0, n).order(ByteOrder.LITTLE_ENDIAN);
-        int length = bb.getShort() & 0xFFFF;
+        int length = bb.getInt();           // container length (UINT32 — v4.8.2 fix)
         int type = bb.getShort() & 0xFFFF;
         r.code = bb.getShort() & 0xFFFF;
-        bb.getInt(); // transaction id
-        // Remaining = params
+        bb.getInt(); // transaction id (UINT32)
+        // Remaining = params (4 bytes each)
         int paramCount = (Math.min(length, n) - 12) / 4;
+        if (paramCount < 0) paramCount = 0;
+        if (paramCount > 5) paramCount = 5; // PTP allows max 5 params
         r.params = new int[paramCount];
         for (int i = 0; i < paramCount; i++) r.params[i] = bb.getInt();
+        Log.d(TAG, "PTP recv: code=0x" + Integer.toHexString(r.code) + " len=" + length + " params=" + paramCount);
         return r;
     }
 
-    /** Send a command + optionally receive/send data, then read response. */
+    /**
+     * Send a command + optionally receive/send data, then read response.
+     *
+     * v4.8.2 CRITICAL FIX: data container Length field parsed as UINT32 (was UINT16).
+     */
     private PtpResponse sendOperationWithDataPhase(int operation, int[] params, int phase) {
         PtpResponse resp = new PtpResponse();
         if (connection == null) { resp.code = -1; return resp; }
@@ -756,9 +786,12 @@ public class PTPCameraNativePlugin extends Plugin {
             byte[] full = accum.toByteArray();
             if (full.length >= 12) {
                 ByteBuffer bb = ByteBuffer.wrap(full, 0, Math.min(full.length, 12)).order(ByteOrder.LITTLE_ENDIAN);
-                int length = bb.getShort() & 0xFFFF;
+                int length = bb.getInt();  // container length (UINT32 — v4.8.2 fix)
                 int type = bb.getShort() & 0xFFFF;
+                bb.getShort(); // code (unused for data container)
+                bb.getInt();   // transaction id (unused)
                 if (type == PTP_CONTAINER_TYPE_DATA) {
+                    // Data length = total container length - header (12 bytes)
                     int dataLen = Math.min(full.length, length) - 12;
                     if (dataLen > 0) {
                         resp.data = new byte[dataLen];
