@@ -310,11 +310,18 @@ export function SettingsPage() {
                               )
                             } catch (e: any) {
                               console.warn('[Settings] PTP openCamera failed (Booth will retry):', e)
+                              // v4.8.4: Surface actual PTP error code in alert — critical for debugging.
+                              // The reject message from openCamera now includes the actual PTP response code
+                              // (e.g. "DeviceBusy (0x2019)" or "InvalidParameter (0x2002)") so user can
+                              // tell us exactly what's failing.
+                              const errMsg = String(e?.message || e)
                               alert(
                                 `Kamera dipilih: ${cam.label}\n\n` +
-                                `Sesi PTP belum bisa dibuka otomatis (${e?.message || e}).\n` +
+                                `Sesi PTP belum bisa dibuka otomatis:\n` +
+                                `${errMsg}\n\n` +
                                 `Buka tab Booth — ARAY akan retry membuka kamera di sana.\n\n` +
-                                `Tip: pastikan dialog permission USB di-allow.`
+                                `Jika error DeviceBusy: cabut & colok kabel USB, pastikan tidak ada\n` +
+                                `app lain (Imaging Edge, Camera Connect) yang pegang USB.`
                               )
                             }
                           } else {

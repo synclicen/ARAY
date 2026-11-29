@@ -434,11 +434,30 @@ public class PTPCameraNativePlugin extends Plugin {
                 return;
             }
 
-            // v4.8.3: Give Sony (and other cameras) a moment to settle after claimInterface.
-            // Sony A7 IV in PC Remote mode needs ~500ms after the interface is claimed
-            // before it will accept PTP OpenSession. Without this delay, OpenSession
-            // sometimes fails with DeviceBusy on the first attempt.
-            try { Thread.sleep(500); } catch (InterruptedException ignored) {}
+            // v4.8.4: SET_INTERFACE control transfer — explicitly set alt setting 0.
+            // Some cameras (Sony A7 IV in PC Remote mode) need this before bulk transfers
+            // work, even after claimInterface. Standard USB control request:
+            //   bmRequestType = 0x01 (host→device, recipient=interface, type=standard)
+            //   bRequest = 0x0B (SET_INTERFACE)
+            //   wValue = 0 (alt setting 0)
+            //   wIndex = interface number
+            try {
+                int setIfaceResult = connection.controlTransfer(
+                    0x01,  // USB_DIR_OUT | USB_TYPE_STANDARD | USB_RECIP_INTERFACE
+                    0x0B,  // SET_INTERFACE
+                    0,     // alt setting 0
+                    ptpInterface.getId(),
+                    null, 0, 1000
+                );
+                Log.i(TAG, "SET_INTERFACE control transfer result: " + setIfaceResult);
+            } catch (Exception e) {
+                Log.w(TAG, "SET_INTERFACE failed (non-fatal): " + e.getMessage());
+            }
+
+            // v4.8.4: Give Sony (and other cameras) more time to settle after claimInterface.
+            // v1.0.134 used 500ms — still not enough for Sony A7 IV PC Remote init.
+            // Increased to 1000ms.
+            try { Thread.sleep(1000); } catch (InterruptedException ignored) {}
 
             currentDevice = device;
             // v4.8.3: Reset transaction id before OpenSession (must be 0 per PTP spec)
@@ -447,15 +466,29 @@ public class PTPCameraNativePlugin extends Plugin {
             // Send PTP OpenSession
             boolean ok = ptpOpenSession();
             if (!ok) {
-                // v4.8.1: Vendor-specific error guidance — Sony A7 IV requires PC Remote mode.
+                // v4.8.4: Surface actual PTP response code in reject message — critical for debugging.
+                // Without this, user sees generic 'OpenSession failed' and we can't diagnose.
                 String hint = "";
                 if (device.getVendorId() == VENDOR_SONY) {
-                    hint = " Sony cameras require USB Connection = 'PC Remote' in the camera menu " +
-                           "(Setup → USB Connection → PC Remote). NOT Mass Storage or MTP. " +
-                           "Also enable 'PC Remote Function Setting → Still Img. Save Dest: PC Only' " +
-                           "so the JPEG is sent to the host instead of only the SD card.";
+                    hint = "\n\nSony tip:\n" +
+                           "• Set USB Connection = 'PC Remote' (Setup → USB Connection → PC Remote)\n" +
+                           "• Bukan MTP / Mass Storage — itu tidak akan jalan!\n" +
+                           "• Matikan Wi-Fi/NFC di kamera supaya USB PC Remote aktif\n" +
+                           "• Set 'PC Remote Function Setting → Still Img. Save Dest: PC Only'\n" +
+                           "   agar foto terkirim ke HP, bukan hanya ke SD card";
                 }
-                call.reject("PTP OpenSession failed — DSLR may be in wrong USB mode." + hint);
+                call.reject(
+                    "PTP OpenSession failed.\n\n" +
+                    "Last PTP response: " + lastPtpResponseName +
+                    " (0x" + Integer.toHexString(lastPtpResponseCode) + ")\n\n" +
+                    "Device: " + describeDevice(device) + "\n" +
+                    "TransactionID used: 0 (PTP spec requires 0 for OpenSession)\n" +
+                    "Attempts: 5 retries with 1500ms delay." +
+                    hint +
+                    "\n\nIf error is DeviceBusy: pastikan kamera menyala, tidak sibuk (image review,\n" +
+                    "AF hunting), dan tidak ada app lain (Imaging Edge, Camera Connect) yang\n" +
+                    "pegang USB. Cabut & colok kabel, lalu retry."
+                );
                 closeCameraInternal();
                 return;
             }
@@ -862,11 +895,28 @@ public class PTPCameraNativePlugin extends Plugin {
         return resp;
     }
 
+    /**
+     * v4.8.4: Track last PTP response code so openCamera can surface it in the reject
+     * message to the JS caller. Without this, the user sees generic 'OpenSession failed'
+     * and we can't diagnose the actual PTP error (DeviceBusy, InvalidParameter, etc.).
+     */
+    private int lastPtpResponseCode = 0;
+    private String lastPtpResponseName = "";
+
     private boolean ptpOpenSession() {
         // v4.8.3: Reset transaction id to 0 — PTP spec requires OpenSession to use TID=0.
-        sessionTransactionId = 0;
-        for (int attempt = 0; attempt < 5; attempt++) {  // v4.8.3: 5 retries (was 3)
+        // v4.8.4: CRITICAL — reset TID INSIDE the loop, not just at the start.
+        //         Sony strictly requires TID=0 for OpenSession. Previous code only reset
+        //         TID once at start, so retry attempts 2-5 used TID=1,2,3,4 → all failed.
+        //         Now EVERY attempt uses TID=0.
+        lastPtpResponseCode = 0;
+        lastPtpResponseName = "";
+        for (int attempt = 0; attempt < 5; attempt++) {
+            // v4.8.4: Reset TID to 0 BEFORE each attempt — every OpenSession must use TID=0.
+            sessionTransactionId = 0;
             PtpResponse r = sendOperationWithDataPhase(PTP_OC_OpenSession, new int[]{ 1 }, PHASE_NONE);
+            lastPtpResponseCode = r.code;
+            lastPtpResponseName = ptpResponseCodeName(r.code);
             if (r.code == PTP_RC_OK) {
                 sessionOpen = true;
                 liveViewEnabled = false;
@@ -874,19 +924,19 @@ public class PTPCameraNativePlugin extends Plugin {
                 return true;
             }
             Log.w(TAG, "PTP OpenSession attempt " + (attempt + 1) + " failed: "
-                + ptpResponseCodeName(r.code) + " (0x" + Integer.toHexString(r.code) + ")");
+                + lastPtpResponseName + " (0x" + Integer.toHexString(r.code) + ")");
             if (r.code == 0x201E) {  // SessionAlreadyOpen
                 // Send CloseSession then retry — session might be left over from previous app
                 sendOperationWithDataPhase(PTP_OC_CloseSession, new int[0], PHASE_NONE);
                 sessionOpen = false;
-                sessionTransactionId = 0;  // reset for next OpenSession attempt
+                // TID will be reset to 0 at top of next loop iteration
             } else if (r.code == 0x2019) {  // DeviceBusy
                 // Sony needs longer wait when PC Remote subsystem is initializing
-                try { Thread.sleep(1500); } catch (InterruptedException ignored) {}
+                try { Thread.sleep(2000); } catch (InterruptedException ignored) {}
                 continue;
             }
-            // v4.8.3: increased retry delay 300ms → 1000ms (Sony init time)
-            try { Thread.sleep(1000); } catch (InterruptedException ignored) {}
+            // v4.8.4: retry delay 1500ms (was 1000ms — Sony needs more time)
+            try { Thread.sleep(1500); } catch (InterruptedException ignored) {}
         }
         return false;
     }
