@@ -970,3 +970,113 @@ Stage Summary:
 - Fix verified: post-increment pattern matches libgphoto2 reference
 - Build sukses 252 detik, APK 26 MB live di GitHub Releases
 - User test: install v1.0.134, scan DSLR, open Booth — seharusnya OpenSession OK sekarang.
+
+---
+Task ID: ptp-tid-per-retry-fix-v484
+Agent: main
+Task: v1.0.134 masih gagal OpenSession Sony A7 IV. Investigasi lanjutan #2.
+
+Work Log:
+- User: "tetap gagal, view dari sony tidak tampil pada halaman booth"
+- Screenshots menunjukkan:
+  1. Settings: Sony ILCE-7M4 detected, "Aktif: Sony ILCE-7M4"
+  2. Booth greeting page (LET'S YAP button) — no live view
+  3. Alert: "PTP OpenSession failed — DSLR may be in wrong USB mode"
+- User install v1.0.134 (TID post-increment fix) — masih gagal.
+
+INVESTIGATION:
+- Decompile ARAY v1.0.134 APK sendiri pakai jadx untuk verifikasi
+- sendCommand: TID post-increment BENAR — first OpenSession uses TID=0 ✓
+- Tapi spotted bug di ptpOpenSession:
+
+Bug v1.0.134:
+```java
+private boolean ptpOpenSession() {
+    sessionTransactionId = 0;          // reset ONCE at start
+    for (int attempt = 0; attempt < 5; attempt++) {
+        PtpResponse r = sendOperationWithDataPhase(OpenSession, ...);
+        // sendCommand uses sessionTransactionId (0 first time), then increments to 1
+        if (r.code == OK) return true;
+        // retry...
+    }
+}
+```
+
+Sequence:
+- Attempt 1: TID=0 → fails (e.g. DeviceBusy) → sessionTransactionId now 1
+- Attempt 2: TID=1 → fails (Sony rejects TID!=0 for OpenSession)
+- Attempt 3: TID=2 → fails
+- Attempt 4: TID=3 → fails
+- Attempt 5: TID=4 → fails
+- → OpenSession returns false
+
+Root cause: TID hanya direset sekali di awal, bukan di setiap iterasi loop.
+Sony strict-validate TID=0 untuk OpenSession. Hanya attempt pertama yang pakai TID=0.
+
+FIX v1.0.135 (PTPCameraNativePlugin.java):
+
+1. **CRITICAL: Reset TID=0 INSIDE the loop, before each attempt**
+```java
+for (int attempt = 0; attempt < 5; attempt++) {
+    sessionTransactionId = 0;  // reset EVERY iteration
+    PtpResponse r = sendOperationWithDataPhase(OpenSession, ...);
+    ...
+}
+```
+
+2. **Surface actual PTP error code in reject message**
+   - Track lastPtpResponseCode + lastPtpResponseName fields
+   - openCamera reject message sekarang include:
+     "Last PTP response: DeviceBusy (0x2019)"
+     "Last PTP response: InvalidParameter (0x2002)"
+     "Last PTP response: OperationNotSupported (0x2005)"
+   - Settings.tsx alert juga surface error message lengkap
+   - User bisa screenshot dan kirim ke kita untuk diagnose
+
+3. **Add SET_INTERFACE control transfer**
+   - Sebelum bulk transfers, kirim standard USB control request:
+     bmRequestType = 0x01 (host→device, standard, interface)
+     bRequest = 0x0B (SET_INTERFACE)
+     wValue = 0 (alt setting 0)
+     wIndex = interface number
+   - Beberapa cameras (Sony A7 IV PC Remote) butuh ini explicit
+
+4. **Increase delays**:
+   - claimInterface delay 500ms → 1000ms
+   - DeviceBusy retry wait 1500ms → 2000ms
+   - Generic retry delay 1000ms → 1500ms
+
+5. **Update Settings.tsx alert message**:
+   - Tampilkan errMsg lengkap dari openCamera reject
+   - Tambah troubleshooting DeviceBusy
+
+BUILD RESULTS:
+- Commit 5c29546: "fix(android-v1.0.135): reset TID inside retry loop + surface actual PTP error code"
+- Tag android-v1.0.135 pushed
+- Build Run 46227812009: SUCCESS in ~254 seconds
+- All steps passed
+
+FINAL RELEASE ASSETS (android-v1.0.135):
+- ARAY-Android-1.0.135-release.apk (26 MB)
+  https://github.com/synclicen/ARAY/releases/download/android-v1.0.135/ARAY-Android-1.0.135-release.apk
+- ARAY-Android-1.0.135-debug.apk (29 MB)
+  https://github.com/synclicen/ARAY/releases/download/android-v1.0.135/ARAY-Android-1.0.135-debug.apk
+- Release page: https://github.com/synclicen/ARAY/releases/tag/android-v1.0.135
+
+CRITICAL DIAGNOSTIC FEATURE:
+Jika OpenSession masih gagal setelah v1.0.135, alert sekarang akan menampilkan:
+  "Last PTP response: DeviceBusy (0x2019)"
+  "Last PTP response: InvalidParameter (0x2002)"
+  "Last PTP response: OperationNotSupported (0x2005)"
+  etc.
+
+User SEDIHATKAN screenshot alert ini dan kirim ke kita. Dengan actual PTP error code,
+kita bisa diagnose persis apa yang Sony tolak dan fix specific untuk kasus itu.
+
+Stage Summary:
+- Bug kedua ditemukan: TID tidak direset per-retry → hanya attempt pertama yang valid
+- Fix: reset TID=0 di setiap iterasi loop
+- Tambahan: SET_INTERFACE control transfer, longer delays
+- Diagnostic: actual PTP error code sekarang visible di alert user
+- Build sukses 254 detik, APK 26 MB live di GitHub Releases
+- User test: install v1.0.135, scan DSLR. Jika gagal, screenshot alert — kirim ke kita.
