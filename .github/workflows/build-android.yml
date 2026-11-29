@@ -125,6 +125,12 @@ jobs:
           cp android-patches/UVCCameraNativePlugin.java "$UVC_PLUGIN"
           echo "OK Copied UVCCameraNativePlugin.java (UVC camera plugin)"
 
+          # v4.8.0: Copy PTPCameraNativePlugin.java — Direct USB DSLR via PTP protocol
+          # Uses Android USB Host API to talk PTP (USB class 6) directly to DSLRs (Canon/Nikon/Sony/etc)
+          PTP_PLUGIN="android/app/src/main/java/com/aray/booth/PTPCameraNativePlugin.java"
+          cp android-patches/PTPCameraNativePlugin.java "$PTP_PLUGIN"
+          echo "OK Copied PTPCameraNativePlugin.java (Direct USB DSLR plugin)"
+
           # v4.7.52: Copy device_filter.xml — comprehensive UVC vendor list
           # (port dari Saatiril-Andro v18 hardened). Wajib untuk USB_DEVICE_ATTACHED
           # intent-filter agar Android auto-grant permission saat capture card dicolok.
