@@ -682,3 +682,98 @@ Stage Summary:
 - Untuk fitur Direct USB DSLR: gunakan Android APK v1.0.131
 - Untuk Windows v4.8.0: pakai USB Capture Card (Direct USB DSLR belum diimplementasikan
   di Electron — Phase 2 akan tambah libusb bindings)
+
+---
+Task ID: sony-pc-remote-fix-v481
+Agent: main
+Task: Fix Sony A7 IV (ILCE-7M4) gagal PTP session. Cekrekin APK reference: Sony = PC Remote mode (bukan MTP).
+
+Work Log:
+- User: "error, gagal, menggunakan kamera sony a 7 IV, di cekrekin apk instruksi untuk
+  sony adalah menggunakan PC remote, bukan MTP"
+- Screenshots menunjukkan:
+  1. Scan berhasil: Sony ILCE-7M4 (0x054C:0x0DA7) terdeteksi
+  2. Pilih kamera → alert: "Sesi PTP belum bisa dibuka otomatis (USB permission not granted)"
+  3. Buka Booth → error: "Tidak bisa membuka sesi PTP dengan DSLR. Device: ptp:1356-3495"
+
+ROOT CAUSE ANALYSIS:
+1. **BroadcastReceiver bug**: PTPCameraNativePlugin.java mendaftarkan receiver dengan
+   `Context.RECEIVER_NOT_EXPORTED` di Android 13+ (TIRAMISU). Tapi ACTION_USB_PERMISSION
+   dan ACTION_USB_DEVICE_ATTACHED/DETACHED adalah SYSTEM broadcasts. RECEIVER_NOT_EXPORTED
+   memblokir system broadcasts → receiver tidak pernah fire → permission response tidak
+   pernah diterima → openCamera selalu reject dengan "USB permission not granted".
+2. **requestPermission async bug**: requestPermission resolve IMMEDIATELY dengan
+   `{granted: false, message: "Permission dialog shown"}` tanpa menunggu user approve.
+   Caller (Settings.tsx) lalu call openCamera, yang juga cek hasPermission → masih false
+   → reject. Thread.sleep(1500) di openCamera tidak cukup — user butuh waktu > 1.5s untuk
+   approve dialog.
+3. **Sony-specific protocol missing**: Sony Alpha A7 IV di PC Remote mode menggunakan
+   vendor-specific PTP extensions (PTP_OC_SONY_SetControlDeviceA 0x9202) untuk enable
+   PC Remote subsystem sebelum capture/live view. Tanpa ini, capturePhoto dan
+   getLiveViewImage akan ditolak.
+4. **User education gap**: UI hint tidak menyebutkan Sony = PC Remote. User mungkin set
+   USB Connection ke MTP (default di Sony A7 IV) → tidak kompatibel dengan remote control.
+
+FIX YANG DITERAPKAN:
+
+PTPCameraNativePlugin.java (8 changes):
+1. **RECEIVER_EXPORTED** (CRITICAL): ganti dari RECEIVER_NOT_EXPORTED → RECEIVER_EXPORTED
+   di Android 13+. Sekarang system USB broadcasts diterima.
+2. **permissionLock synchronization**: tambah Object permissionLock + boolean
+   permissionResponseReceived. requestPermission sekarang block sampai
+   BroadcastReceiver fire (timeout 30s). openCamera juga pakai pattern yang sama.
+3. **Sony vendor extensions** (from libgphoto2 camlibs/ptp2/sony.c):
+   - PTP_OC_SONY_SetControlDeviceA = 0x9202 (enable PC Remote subsystem)
+   - PTP_OC_SONY_GetLiveViewImage = 0x9201
+   - SONY_DEV_PC_REMOTE = 0x0200
+   - SONY_DEV_LIVE_VIEW = 0x0201
+   - VENDOR_SONY = 1356 (0x054C)
+4. **enableSonyPcRemote()**: dipanggil dari openCamera setelah OpenSession sukses, untuk
+   Sony vendor. Kirim SetControlDeviceA(0x0200, 0x0100) → enable PC Remote subsystem,
+   lalu SetControlDeviceA(0x0201, 0x0100) → enable Live View (best-effort).
+5. **getLiveViewFrame Sony path**: route ke PTP_OC_SONY_GetLiveViewImage (0x9201).
+   Pertama kali, kirim SetControlDeviceA(LIVE_VIEW) untuk enable.
+6. **isPTPDevice Sony fallback**: jika interface class 6 tidak terdeteksi tapi vendor
+   Sony + productName mengandung "ILCE" / "ILME" / "DSLR-A" / "SLT-A" → tetap anggap PTP.
+7. **ACTION_USB_DEVICE_DETACHED handler**: jika device dicabut saat session aktif,
+   auto-close session.
+8. **openCamera Sony-specific error hint**: jika OpenSession gagal dan vendor Sony,
+   reject message include instruksi "Set USB Connection = PC Remote (Setup → USB
+   Connection → PC Remote). NOT Mass Storage or MTP."
+
+Settings.tsx (UI updates):
+- Hint DSLR sekarang per-brand:
+  • Sony: Set USB Connection = PC Remote (Setup → USB Connection → PC Remote)
+  • Canon: disable Wi-Fi/NFC
+  • Nikon: enable Live View
+- Empty-scan alert berisi brand-specific USB mode instructions (Sony: PC Remote,
+  Canon/Nikon: PTP / "MTP & PTP"), plus tip cabut-colok setelah ubah mode USB.
+
+Booth.tsx (error message):
+- openCamera failure: deteksi Sony via targetId.includes(':1356-') → tampilkan
+  Sony-specific troubleshooting:
+  • Set USB Connection = "PC Remote" di kamera
+  • Matikan Wi-Fi/NFC
+  • Set "PC Remote Function Setting → Still Img. Save Dest: PC Only"
+    agar foto terkirim ke HP, bukan hanya ke SD card
+
+BUILD RESULTS:
+- Commit 8f197c3: "fix(android-v1.0.132): Sony A7 IV PC Remote mode + permission wait fix"
+- Tag android-v1.0.132 pushed
+- Build Run 46218406603: SUCCESS in 104 seconds
+- All compile + assembleDebug + assembleRelease + signing + release upload steps passed
+
+FINAL RELEASE ASSETS (android-v1.0.132):
+- ARAY-Android-1.0.132-release.apk (26 MB) — release-signed
+  https://github.com/synclicen/ARAY/releases/download/android-v1.0.132/ARAY-Android-1.0.132-release.apk
+- ARAY-Android-1.0.132-debug.apk (29 MB) — debug build
+  https://github.com/synclicen/ARAY/releases/download/android-v1.0.132/ARAY-Android-1.0.132-debug.apk
+- Release page: https://github.com/synclicen/ARAY/releases/tag/android-v1.0.132
+
+Stage Summary:
+- Sony A7 IV fix live di android-v1.0.132
+- Root cause: RECEIVER_NOT_EXPORTED blocking system USB broadcasts on Android 13+
+- Secondary: requestPermission tidak menunggu user response
+- Tertiary: Sony butuh vendor-specific SetControlDeviceA untuk enable PC Remote subsystem
+- User perlu set USB Connection = PC Remote di kamera Sony (bukan MTP/Mass Storage)
+- Windows installer v4.8.0 sudah live (tidak terdampak — pakai USB Capture Card untuk DSLR)
