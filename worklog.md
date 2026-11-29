@@ -1080,3 +1080,121 @@ Stage Summary:
 - Diagnostic: actual PTP error code sekarang visible di alert user
 - Build sukses 254 detik, APK 26 MB live di GitHub Releases
 - User test: install v1.0.135, scan DSLR. Jika gagal, screenshot alert — kirim ke kita.
+
+---
+Task ID: ptp-comprehensive-audit-v485
+Agent: main
+Task: User frustrated "bug lagi? temukan semuanya sekarang dan perbaiki". Audit lengkap.
+
+Work Log:
+- User: "bug lagi? temukan semuanya sekarang dan perbaiki"
+- Comprehensive audit PTPCameraNativePlugin.java seluruh kode
+- Decompile Cekrekin.apk reference — code heavily obfuscated, can't extract pattern
+- Verify v1.0.134 + v1.0.135 fixes ADA di build (self-verify via jadx decompile)
+
+BUGS DITEMUKAN DALPA SATU AUDIT (3 bug baru):
+
+BUG #1 (v4.8.5 CRITICAL): sendOperationWithDataPhase PHASE_RECEIVE data loss
+```java
+if (phase == PHASE_RECEIVE) {
+    // ... parse data into resp.data
+    resp.data = new byte[dataLen];
+    System.arraycopy(full, 12, resp.data, 0, dataLen);
+}
+resp = readResponse(3000);  // BUG: reassigned resp, data LOST!
+return resp;
+```
+Impact: GetDeviceInfo, GetObject, GetLiveViewImage SEMUA broken —
+data yang di-parse hilang saat resp di-reassign.
+Bahkan kalau OpenSession sukses, live view tidak akan return data.
+
+Fix:
+```java
+PtpResponse response = readResponse(5000);
+resp.code = response.code;
+resp.params = response.params;
+// resp.data preserved from above
+if (resp.data == null && response.data != null) {
+    resp.data = response.data;
+}
+return resp;
+```
+
+BUG #2 (v4.8.5): readResponse tidak verify container type
+```java
+int type = bb.getShort();  // Could be DATA(2), RESPONSE(3), or EVENT(4)
+r.code = bb.getShort();   // treated as response code regardless!
+```
+Some cameras send DATA atau EVENT container sebelum RESPONSE.
+Old code misinterpret data's 'code' field sebagai response code → wrong error.
+
+Fix: read up to 3 containers, only accept type=3 (RESPONSE).
+Skip DATA (type=2) dan EVENT (type=4).
+```java
+for (int retry = 0; retry < 3; retry++) {
+    // ... read container
+    if (type == PTP_CONTAINER_TYPE_RESPONSE) return r;
+    Log.w("got non-response container type=" + type + " — reading next...");
+}
+```
+
+BUG #3 (v4.8.5): Short write tidak dideteksi
+```java
+int written = connection.bulkTransfer(endpointOut, payload, payload.length, 3000);
+return written;  // no check for written != payload.length
+```
+Sony bisa reject partial command. Old code hanya cek written < 0 (error total).
+Tidak detect short write (partial send).
+
+Fix: log warning jika written != payload.length.
+
+ADDITIONAL IMPROVEMENTS:
+- Bulk transfer timeouts 3000ms → 5000ms (Sony kadang lambat)
+- PLUGIN_VERSION constant 'v1.0.136/ptp-v4.8.5' ditampilkan di:
+  - initCamera() response → version field
+  - getPluginInfo() method (Capacitor method baru)
+  - openCamera reject message: '[plugin v1.0.136/ptp-v4.8.5]'
+- Settings.tsx: tampilkan 'PTP plugin: v1.0.136/ptp-v4.8.5' di Direct USB DSLR row
+  → user bisa verify mereka punya versi terbaru sebelum report issue
+
+VERSION TRACKING FEATURE (critical untuk debugging):
+Sekarang user bisa verify version di 3 tempat:
+1. Settings page → 'PTP plugin: v1.0.136/ptp-v4.8.5' (proactive display)
+2. Alert message → '[plugin v1.0.136/ptp-v4.8.5]' (saat error)
+3. getPluginInfo() Capacitor method (programmatic access)
+
+Dengan version tracking, kalau user report "masih gagal":
+- Cek screenshot Settings → pastikan version = v1.0.136/ptp-v4.8.5
+- Kalau version lama → user belum install latest
+- Kalau version baru → kirim screenshot alert dengan actual PTP error code
+
+BUILD RESULTS:
+- Commit 9e96b60: "fix(android-v1.0.136): comprehensive PTP bug audit + version tracking"
+- Tag android-v1.0.136 pushed
+- Build Run 46228949792: SUCCESS in ~254 seconds
+- All steps passed
+
+FINAL RELEASE ASSETS (android-v1.0.136):
+- ARAY-Android-1.0.136-release.apk (26 MB)
+  https://github.com/synclicen/ARAY/releases/download/android-v1.0.136/ARAY-Android-1.0.136-release.apk
+- ARAY-Android-1.0.136-debug.apk (29 MB)
+  https://github.com/synclicen/ARAY/releases/download/android-v1.0.136/ARAY-Android-1.0.136-debug.apk
+- Release page: https://github.com/synclicen/ARAY/releases/tag/android-v1.0.136
+
+TOTAL BUGS FIXED DALAM 6 ITERASI (v1.0.130 → v1.0.136):
+1. v1.0.130: Initial PTP plugin (broadcast + workflow)
+2. v1.0.131 (4.8.0): BroadcastReceiver RECEIVER_EXPORTED + permission wait
+3. v1.0.133 (4.8.2): PTP container header UINT32 Length + buffer allocation 12+nParams*4
+4. v1.0.134 (4.8.3): Transaction ID post-increment (OpenSession TID=0)
+5. v1.0.135 (4.8.4): TID reset per retry + SET_INTERFACE + surface PTP error code
+6. v1.0.136 (4.8.5): PHASE_RECEIVE data loss + container type verify + short write detect
+                    + version tracking
+
+Stage Summary:
+- 3 bug baru ditemukan + fixed dalam satu commit komprehensif
+- Bug #1 (data loss) adalah CRITICAL — bahkan kalau OpenSession berhasil,
+  live view tetap tidak akan jalan karena data hilang saat parsing
+- Version tracking sekarang visible di Settings + alert message
+- Build sukses 254 detik, APK 26 MB live di GitHub Releases
+- User test: install v1.0.136, verify version di Settings page (harus v1.0.136/ptp-v4.8.5),
+  scan DSLR. Jika gagal, screenshot alert dengan [plugin v1.0.136/ptp-v4.8.5] + Last PTP response code.
