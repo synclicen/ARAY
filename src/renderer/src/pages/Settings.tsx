@@ -34,6 +34,8 @@ export function SettingsPage() {
   // no capture card. Uses PTPCameraNative plugin (Android) / stub (Electron).
   const [ptpCameras, setPtpCameras] = useState<Array<{ id: string; label: string; vendor?: string }>>([])
   const [scanningPtp, setScanningPtp] = useState(false)
+  // v4.8.5: Plugin version — displayed in Settings so user can verify which version is installed.
+  const [ptpPluginVersion, setPtpPluginVersion] = useState<string>('')
 
   const refreshPtpCameras = useCallback(async () => {
     const cap = (window as any).Capacitor
@@ -41,6 +43,11 @@ export function SettingsPage() {
     try {
       try { await cap.Plugins.PTPCameraNative.initCamera({}) } catch (e) {}
       await new Promise(r => setTimeout(r, 400))
+      // v4.8.5: Also fetch plugin info (version)
+      try {
+        const info = await cap.Plugins.PTPCameraNative.getPluginInfo({})
+        if (info?.version) setPtpPluginVersion(String(info.version))
+      } catch (e) {}
       const result = await cap.Plugins.PTPCameraNative.enumerateCameras()
       const cams: Array<{ id: string; label: string; vendor?: string }> = (result.cameras || []).map((c: any) => ({
         id: String(c.id ?? ''),
@@ -48,11 +55,11 @@ export function SettingsPage() {
         vendor: c.vendor_name ? String(c.vendor_name) : undefined
       }))
       setPtpCameras(cams)
-      console.log('[Settings] PTP cameras refreshed:', cams.length, cams)
+      console.log('[Settings] PTP cameras refreshed:', cams.length, cams, 'plugin:', ptpPluginVersion)
     } catch (e) {
       console.warn('[Settings] refreshPtpCameras failed:', e)
     }
-  }, [])
+  }, [ptpPluginVersion])
 
   // Auto-enumerate on mount so a previously-selected PTP DSLR re-appears in dropdown
   useEffect(() => {
@@ -349,6 +356,12 @@ export function SettingsPage() {
                 {settings.camera_device_id && settings.camera_source === 'ptp_dslr' && (
                   <div className="text-xs text-gold-300">
                     Aktif: {ptpCameras.find((c) => c.id === settings.camera_device_id)?.label || settings.camera_device_id}
+                  </div>
+                )}
+                {/* v4.8.5: Plugin version — display so user can verify they have the latest */}
+                {ptpPluginVersion && (
+                  <div className="text-xs text-purple-haze-300 font-mono">
+                    PTP plugin: {ptpPluginVersion}
                   </div>
                 )}
                 <div className="text-xs text-silver-500 leading-relaxed mt-1">

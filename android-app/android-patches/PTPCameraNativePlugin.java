@@ -74,6 +74,10 @@ public class PTPCameraNativePlugin extends Plugin {
     private static final String TAG = "PTPCameraNative";
     private static final String ACTION_USB_PERMISSION = "com.aray.booth.USB_PERMISSION_PTP";
 
+    // v4.8.5: Plugin version — surfaced in error messages so we can verify which
+    // version the user has installed when they report issues.
+    private static final String PLUGIN_VERSION = "v1.0.136/ptp-v4.8.5";
+
     // PTP USB class — Image (Still Image Capture)
     private static final int USB_CLASS_PTP = 6;          // 0x06 — Image class
     private static final int PTP_SUBCLASS = 1;           // 0x01 — Still Image Capture
@@ -223,6 +227,22 @@ public class PTPCameraNativePlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("ok", true);
         ret.put("message", "PTP plugin ready");
+        ret.put("version", PLUGIN_VERSION);
+        call.resolve(ret);
+    }
+
+    /**
+     * v4.8.5: getPluginInfo() — returns version + diagnostic info.
+     * Renderer can display this in Settings so user can verify which version is installed.
+     */
+    @PluginMethod
+    public void getPluginInfo(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("version", PLUGIN_VERSION);
+        ret.put("session_open", sessionOpen);
+        ret.put("last_response_code", lastPtpResponseCode);
+        ret.put("last_response_name", lastPtpResponseName);
+        ret.put("current_device", currentDevice != null ? describeDevice(currentDevice) : null);
         call.resolve(ret);
     }
 
@@ -478,7 +498,7 @@ public class PTPCameraNativePlugin extends Plugin {
                            "   agar foto terkirim ke HP, bukan hanya ke SD card";
                 }
                 call.reject(
-                    "PTP OpenSession failed.\n\n" +
+                    "PTP OpenSession failed. [plugin " + PLUGIN_VERSION + "]\n\n" +
                     "Last PTP response: " + lastPtpResponseName +
                     " (0x" + Integer.toHexString(lastPtpResponseCode) + ")\n\n" +
                     "Device: " + describeDevice(device) + "\n" +
@@ -763,24 +783,19 @@ public class PTPCameraNativePlugin extends Plugin {
         buf.putInt(size);                                // container length (UINT32)
         buf.putShort((short) PTP_CONTAINER_TYPE_COMMAND); // type (UINT16)
         buf.putShort((short) operation);                  // code (UINT16)
-        // v4.8.3 CRITICAL FIX: POST-increment transaction id.
-        // PTP spec (ISO 15740) requires OpenSession (the FIRST transaction) to use
-        // TransactionID = 0. Subsequent transactions use 1, 2, 3...
-        //
-        // Previous version: `buf.putInt(++sessionTransactionId)` (pre-increment)
-        // → first call wrote TID=1 instead of 0 → Sony strictly rejects OpenSession
-        //   with TID != 0 → "OpenSession failed" error.
-        //
-        // libgphoto2 reference: ptp.c ptp_transaction_new:
-        //   ptp->Transaction_ID = params->transaction_id;  // use current (0)
-        //   params->transaction_id++;                      // increment for NEXT
+        // v4.8.3: POST-increment transaction id (OpenSession uses TID=0)
         int currentTid = sessionTransactionId;
         buf.putInt(currentTid);                            // transaction id (UINT32)
         sessionTransactionId = currentTid + 1;             // increment for NEXT call
         for (int i = 0; i < nParams; i++) buf.putInt(params[i]);
         byte[] payload = buf.array();
         Log.d(TAG, "PTP send: op=0x" + Integer.toHexString(operation) + " size=" + size + " txid=" + currentTid);
-        int written = connection.bulkTransfer(endpointOut, payload, payload.length, 3000);
+        // v4.8.5: increased timeout 3000ms → 5000ms (Sony sometimes slow to accept command)
+        int written = connection.bulkTransfer(endpointOut, payload, payload.length, 5000);
+        // v4.8.5: Check for short write — all bytes must be transferred
+        if (written != payload.length) {
+            Log.w(TAG, "PTP send: short write! written=" + written + " expected=" + payload.length);
+        }
         return written;
     }
 
@@ -789,38 +804,55 @@ public class PTPCameraNativePlugin extends Plugin {
      *
      * v4.8.2 CRITICAL FIX: Length field is UINT32 (4 bytes), not UINT16 (2 bytes).
      * v4.8.3: Log human-readable PTP response code name for debugging.
+     * v4.8.5: Verify container type is RESPONSE (3). If it's DATA (2) or EVENT (4),
+     *         skip it and read the next container. Some cameras send an extra DATA
+     *         container before the RESPONSE, which my old code misinterpreted as the
+     *         response (treating data's 'code' field as response code).
      */
     private PtpResponse readResponse(int timeoutMs) {
         PtpResponse r = new PtpResponse();
         if (connection == null || endpointIn == null) {
             r.code = -1; return r;
         }
-        byte[] buf = new byte[Math.max(512, endpointIn.getMaxPacketSize())];
-        int n = connection.bulkTransfer(endpointIn, buf, buf.length, timeoutMs);
-        if (n < 0) {
-            r.code = -2;
-            Log.w(TAG, "PTP recv: bulkTransfer failed (timeout/error), n=" + n);
-            return r;
+        // v4.8.5: Read up to 3 containers looking for a RESPONSE type.
+        // Some cameras send DATA or EVENT containers before the actual RESPONSE.
+        for (int retry = 0; retry < 3; retry++) {
+            byte[] buf = new byte[Math.max(512, endpointIn.getMaxPacketSize())];
+            int n = connection.bulkTransfer(endpointIn, buf, buf.length, timeoutMs);
+            if (n < 0) {
+                r.code = -2;
+                Log.w(TAG, "PTP recv: bulkTransfer failed (timeout/error), n=" + n + " retry=" + retry);
+                return r;
+            }
+            if (n < 12) {
+                r.code = -2;
+                Log.w(TAG, "PTP recv: short read, n=" + n + " (expected >= 12) retry=" + retry);
+                return r;
+            }
+            ByteBuffer bb = ByteBuffer.wrap(buf, 0, n).order(ByteOrder.LITTLE_ENDIAN);
+            int length = bb.getInt();           // container length (UINT32)
+            int type = bb.getShort() & 0xFFFF;
+            r.code = bb.getShort() & 0xFFFF;
+            int respTid = bb.getInt();          // transaction id (UINT32)
+            int paramCount = (Math.min(length, n) - 12) / 4;
+            if (paramCount < 0) paramCount = 0;
+            if (paramCount > 5) paramCount = 5;
+            r.params = new int[paramCount];
+            for (int i = 0; i < paramCount; i++) r.params[i] = bb.getInt();
+            Log.d(TAG, "PTP recv: code=0x" + Integer.toHexString(r.code)
+                + " (" + ptpResponseCodeName(r.code) + ") len=" + length
+                + " type=" + type + " txid=" + respTid + " params=" + paramCount + " retry=" + retry);
+            // v4.8.5: Only accept RESPONSE containers (type=3).
+            // DATA (type=2) and EVENT (type=4) containers are not responses —
+            // skip them and read the next container.
+            if (type == PTP_CONTAINER_TYPE_RESPONSE) {
+                return r;  // got the actual response
+            }
+            Log.w(TAG, "PTP recv: got non-response container type=" + type + " — reading next...");
+            // Continue loop to read next container
         }
-        if (n < 12) {
-            r.code = -2;
-            Log.w(TAG, "PTP recv: short read, n=" + n + " (expected >= 12)");
-            return r;
-        }
-        ByteBuffer bb = ByteBuffer.wrap(buf, 0, n).order(ByteOrder.LITTLE_ENDIAN);
-        int length = bb.getInt();           // container length (UINT32 — v4.8.2 fix)
-        int type = bb.getShort() & 0xFFFF;
-        r.code = bb.getShort() & 0xFFFF;
-        int respTid = bb.getInt();          // transaction id (UINT32)
-        // Remaining = params (4 bytes each)
-        int paramCount = (Math.min(length, n) - 12) / 4;
-        if (paramCount < 0) paramCount = 0;
-        if (paramCount > 5) paramCount = 5; // PTP allows max 5 params
-        r.params = new int[paramCount];
-        for (int i = 0; i < paramCount; i++) r.params[i] = bb.getInt();
-        Log.d(TAG, "PTP recv: code=0x" + Integer.toHexString(r.code)
-            + " (" + ptpResponseCodeName(r.code) + ") len=" + length
-            + " type=" + type + " txid=" + respTid + " params=" + paramCount);
+        // Fell through after 3 retries — return last parsed (might be wrong type)
+        Log.w(TAG, "PTP recv: gave up after 3 non-response containers");
         return r;
     }
 
@@ -886,12 +918,23 @@ public class PTPCameraNativePlugin extends Plugin {
                     }
                 }
             }
-            resp = readResponse(3000);
+            // v4.8.5 BUG FIX: read response WITHOUT losing resp.data.
+            // Previous code: `resp = readResponse(3000);` — this reassigned resp to a
+            // NEW PtpResponse object, throwing away resp.data that was just parsed!
+            // Now: read response into a separate variable and merge fields.
+            PtpResponse response = readResponse(5000);  // v4.8.5: 5000ms (was 3000ms)
+            resp.code = response.code;
+            resp.params = response.params;
+            // resp.data preserved from above
+            if (resp.data == null && response.data != null) {
+                resp.data = response.data;  // fallback: some cameras send data in response container
+            }
             return resp;
         }
 
         // For commands without data phase, just read response
-        resp = readResponse(3000);
+        // v4.8.5: increased timeout 3000ms → 5000ms (Sony sometimes slow to respond)
+        resp = readResponse(5000);
         return resp;
     }
 
