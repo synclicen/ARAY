@@ -434,7 +434,14 @@ public class PTPCameraNativePlugin extends Plugin {
                 return;
             }
 
+            // v4.8.3: Give Sony (and other cameras) a moment to settle after claimInterface.
+            // Sony A7 IV in PC Remote mode needs ~500ms after the interface is claimed
+            // before it will accept PTP OpenSession. Without this delay, OpenSession
+            // sometimes fails with DeviceBusy on the first attempt.
+            try { Thread.sleep(500); } catch (InterruptedException ignored) {}
+
             currentDevice = device;
+            // v4.8.3: Reset transaction id before OpenSession (must be 0 per PTP spec)
             sessionTransactionId = 0;
 
             // Send PTP OpenSession
@@ -723,10 +730,23 @@ public class PTPCameraNativePlugin extends Plugin {
         buf.putInt(size);                                // container length (UINT32)
         buf.putShort((short) PTP_CONTAINER_TYPE_COMMAND); // type (UINT16)
         buf.putShort((short) operation);                  // code (UINT16)
-        buf.putInt(++sessionTransactionId);               // transaction id (UINT32)
+        // v4.8.3 CRITICAL FIX: POST-increment transaction id.
+        // PTP spec (ISO 15740) requires OpenSession (the FIRST transaction) to use
+        // TransactionID = 0. Subsequent transactions use 1, 2, 3...
+        //
+        // Previous version: `buf.putInt(++sessionTransactionId)` (pre-increment)
+        // → first call wrote TID=1 instead of 0 → Sony strictly rejects OpenSession
+        //   with TID != 0 → "OpenSession failed" error.
+        //
+        // libgphoto2 reference: ptp.c ptp_transaction_new:
+        //   ptp->Transaction_ID = params->transaction_id;  // use current (0)
+        //   params->transaction_id++;                      // increment for NEXT
+        int currentTid = sessionTransactionId;
+        buf.putInt(currentTid);                            // transaction id (UINT32)
+        sessionTransactionId = currentTid + 1;             // increment for NEXT call
         for (int i = 0; i < nParams; i++) buf.putInt(params[i]);
         byte[] payload = buf.array();
-        Log.d(TAG, "PTP send: op=0x" + Integer.toHexString(operation) + " size=" + size + " txid=" + sessionTransactionId);
+        Log.d(TAG, "PTP send: op=0x" + Integer.toHexString(operation) + " size=" + size + " txid=" + currentTid);
         int written = connection.bulkTransfer(endpointOut, payload, payload.length, 3000);
         return written;
     }
@@ -735,7 +755,7 @@ public class PTPCameraNativePlugin extends Plugin {
      * Read a PTP response container from the IN endpoint.
      *
      * v4.8.2 CRITICAL FIX: Length field is UINT32 (4 bytes), not UINT16 (2 bytes).
-     * Previous version used getShort for Length → wrong parsing → wrong param count.
+     * v4.8.3: Log human-readable PTP response code name for debugging.
      */
     private PtpResponse readResponse(int timeoutMs) {
         PtpResponse r = new PtpResponse();
@@ -744,20 +764,54 @@ public class PTPCameraNativePlugin extends Plugin {
         }
         byte[] buf = new byte[Math.max(512, endpointIn.getMaxPacketSize())];
         int n = connection.bulkTransfer(endpointIn, buf, buf.length, timeoutMs);
-        if (n < 12) { r.code = -2; return r; }
+        if (n < 0) {
+            r.code = -2;
+            Log.w(TAG, "PTP recv: bulkTransfer failed (timeout/error), n=" + n);
+            return r;
+        }
+        if (n < 12) {
+            r.code = -2;
+            Log.w(TAG, "PTP recv: short read, n=" + n + " (expected >= 12)");
+            return r;
+        }
         ByteBuffer bb = ByteBuffer.wrap(buf, 0, n).order(ByteOrder.LITTLE_ENDIAN);
         int length = bb.getInt();           // container length (UINT32 — v4.8.2 fix)
         int type = bb.getShort() & 0xFFFF;
         r.code = bb.getShort() & 0xFFFF;
-        bb.getInt(); // transaction id (UINT32)
+        int respTid = bb.getInt();          // transaction id (UINT32)
         // Remaining = params (4 bytes each)
         int paramCount = (Math.min(length, n) - 12) / 4;
         if (paramCount < 0) paramCount = 0;
         if (paramCount > 5) paramCount = 5; // PTP allows max 5 params
         r.params = new int[paramCount];
         for (int i = 0; i < paramCount; i++) r.params[i] = bb.getInt();
-        Log.d(TAG, "PTP recv: code=0x" + Integer.toHexString(r.code) + " len=" + length + " params=" + paramCount);
+        Log.d(TAG, "PTP recv: code=0x" + Integer.toHexString(r.code)
+            + " (" + ptpResponseCodeName(r.code) + ") len=" + length
+            + " type=" + type + " txid=" + respTid + " params=" + paramCount);
         return r;
+    }
+
+    /**
+     * v4.8.3: Human-readable PTP response code name for debugging.
+     * Reference: PTP ISO 15740 standard response codes.
+     */
+    private String ptpResponseCodeName(int code) {
+        switch (code) {
+            case 0x2001: return "OK";
+            case 0x2002: return "InvalidParameter";
+            case 0x2003: return "SessionNotOpen";
+            case 0x2004: return "InvalidTransactionID";
+            case 0x2005: return "OperationNotSupported";
+            case 0x2006: return "ParameterNotSupported";
+            case 0x200A: return "StoreNotAvailable / DeviceBusy";
+            case 0x2019: return "DeviceBusy";
+            case 0x201E: return "SessionAlreadyOpen";
+            case 0xA001: return "VendorExtensionNotSupported";
+            case -1: return "NoConnection";
+            case -2: return "ShortRead";
+            case -3: return "SendFailed";
+            default: return "Unknown_0x" + Integer.toHexString(code);
+        }
     }
 
     /**
@@ -809,19 +863,30 @@ public class PTPCameraNativePlugin extends Plugin {
     }
 
     private boolean ptpOpenSession() {
-        for (int attempt = 0; attempt < 3; attempt++) {
+        // v4.8.3: Reset transaction id to 0 — PTP spec requires OpenSession to use TID=0.
+        sessionTransactionId = 0;
+        for (int attempt = 0; attempt < 5; attempt++) {  // v4.8.3: 5 retries (was 3)
             PtpResponse r = sendOperationWithDataPhase(PTP_OC_OpenSession, new int[]{ 1 }, PHASE_NONE);
             if (r.code == PTP_RC_OK) {
                 sessionOpen = true;
                 liveViewEnabled = false;
+                Log.i(TAG, "PTP OpenSession succeeded on attempt " + (attempt + 1));
                 return true;
             }
-            if (r.code == PTP_RC_SessionNotOpen) {
-                // try close then reopen
+            Log.w(TAG, "PTP OpenSession attempt " + (attempt + 1) + " failed: "
+                + ptpResponseCodeName(r.code) + " (0x" + Integer.toHexString(r.code) + ")");
+            if (r.code == 0x201E) {  // SessionAlreadyOpen
+                // Send CloseSession then retry — session might be left over from previous app
                 sendOperationWithDataPhase(PTP_OC_CloseSession, new int[0], PHASE_NONE);
                 sessionOpen = false;
+                sessionTransactionId = 0;  // reset for next OpenSession attempt
+            } else if (r.code == 0x2019) {  // DeviceBusy
+                // Sony needs longer wait when PC Remote subsystem is initializing
+                try { Thread.sleep(1500); } catch (InterruptedException ignored) {}
+                continue;
             }
-            try { Thread.sleep(300); } catch (InterruptedException ignored) {}
+            // v4.8.3: increased retry delay 300ms → 1000ms (Sony init time)
+            try { Thread.sleep(1000); } catch (InterruptedException ignored) {}
         }
         return false;
     }
@@ -970,7 +1035,40 @@ public class PTPCameraNativePlugin extends Plugin {
     }
 
     private UsbInterface findPTPInterface(UsbDevice device) {
+        // v4.8.3: Prefer interface with all 3 endpoint types (bulk IN + bulk OUT + interrupt IN).
+        // Sony A7 IV in PC Remote mode exposes multiple class-6 interfaces — the FIRST one
+        // might be a stub, the actual PC Remote control interface has all 3 endpoints.
+        UsbInterface fallback = null;
         int n = device.getInterfaceCount();
+        for (int i = 0; i < n; i++) {
+            UsbInterface iface = device.getInterface(i);
+            if (iface.getInterfaceClass() != USB_CLASS_PTP) continue;
+            // Count endpoint types on this interface
+            int bulkIn = 0, bulkOut = 0, intIn = 0;
+            int epCount = iface.getEndpointCount();
+            for (int j = 0; j < epCount; j++) {
+                UsbEndpoint ep = iface.getEndpoint(j);
+                int type = ep.getType();
+                int dir = ep.getDirection();
+                if (type == UsbConstants.USB_ENDPOINT_XFER_BULK && dir == UsbConstants.USB_DIR_IN) bulkIn++;
+                else if (type == UsbConstants.USB_ENDPOINT_XFER_BULK && dir == UsbConstants.USB_DIR_OUT) bulkOut++;
+                else if (type == UsbConstants.USB_ENDPOINT_XFER_INT && dir == UsbConstants.USB_DIR_IN) intIn++;
+            }
+            // Preferred: has all 3 endpoint types (full PTP control interface)
+            if (bulkIn >= 1 && bulkOut >= 1 && intIn >= 1) {
+                Log.i(TAG, "PTP interface #" + i + " selected (full: bulkIn=" + bulkIn
+                    + " bulkOut=" + bulkOut + " intIn=" + intIn + ")");
+                return iface;
+            }
+            // Track first PTP interface as fallback (must have at least bulk IN + bulk OUT)
+            if (fallback == null && bulkIn >= 1 && bulkOut >= 1) {
+                fallback = iface;
+                Log.i(TAG, "PTP interface #" + i + " as fallback (bulkIn=" + bulkIn
+                    + " bulkOut=" + bulkOut + " intIn=" + intIn + ")");
+            }
+        }
+        if (fallback != null) return fallback;
+        // Last resort: return first PTP interface (even if endpoints incomplete)
         for (int i = 0; i < n; i++) {
             UsbInterface iface = device.getInterface(i);
             if (iface.getInterfaceClass() == USB_CLASS_PTP) return iface;
