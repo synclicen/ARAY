@@ -1198,3 +1198,80 @@ Stage Summary:
 - Build sukses 254 detik, APK 26 MB live di GitHub Releases
 - User test: install v1.0.136, verify version di Settings page (harus v1.0.136/ptp-v4.8.5),
   scan DSLR. Jika gagal, screenshot alert dengan [plugin v1.0.136/ptp-v4.8.5] + Last PTP response code.
+
+---
+Task ID: ptp-diagnostic-panel-v486
+Agent: main
+Task: User "teteap gagal tampil" — tetap gagal tampil. Investigasi lebih lanjut.
+
+Work Log:
+- User: "teteap gagal tampil"
+- Analisis screenshot sebelumnya: alert message cocok dengan v1.0.132 era
+  ("PTP OpenSession failed — DSLR may be in wrong USB mode")
+  BUKAN v1.0.135+ (yang akan menampilkan "Last PTP response: ...")
+- Hipotesis: User belum install v1.0.136 terbaru, atau cached version lama.
+
+PROBLEM:
+- Tidak bisa verify version yang user install
+- Tidak bisa lihat actual PTP error code yang Sony return
+- Iterating bugs tanpa diagnostic info yang definitif
+
+SOLUTION: Comprehensive Diagnostic Panel di Settings page.
+
+FITUR BARU v1.0.137:
+
+1. **PTP Diagnostic Panel** (always visible when camera_source = ptp_dslr):
+   - Header: "PTP Diagnostic" + version (e.g. "v1.0.137/ptp-v4.8.6")
+   - "Test PTP Connection" button — runs full diagnostic:
+     a. getPluginInfo() → version, session_open, last_response_code, current_device
+     b. requestPermission + openCamera → success/failure with exact error message
+     c. getLiveViewFrame → ok/supported/enabled + base64 size if successful
+   - All results in ONE alert — user screenshot and send to us
+
+2. **Auto-fetch plugin version** when camera_source selected (no scan needed):
+   - useEffect calls getPluginInfo() immediately
+   - Version displayed in diagnostic panel even before scanning
+
+3. **Updated PLUGIN_VERSION** to 'v1.0.137/ptp-v4.8.6'
+
+DIAGNOSTIC OUTPUT FORMAT:
+```
+PTP Plugin Diagnostic
+
+Plugin version: v1.0.137/ptp-v4.8.6
+Session open: true/false
+Current device: Sony ILCE-7M4 (0x054C:0x0DA7)
+Last PTP response: DeviceBusy (0x2019)
+
+OpenCamera: SUCCESS
+Device: Sony ILCE-7M4 (0x054C:0x0DA7)
+LiveView: ok=true supported=true enabled=true (got 15234 chars base64 = ~11KB JPEG)
+```
+atau jika gagal:
+```
+OpenCamera: FAILED
+PTP OpenSession failed. [plugin v1.0.137/ptp-v4.8.6]
+Last PTP response: DeviceBusy (0x2019)
+Device: Sony ILCE-7M4 (0x054C:0x0DA7)
+...
+```
+
+BUILD RESULTS:
+- Commit 2d52017: "feat(android-v1.0.137): PTP diagnostic panel"
+- Tag android-v1.0.137 pushed
+- Build Run 46334648021: SUCCESS in ~189 seconds
+
+FINAL RELEASE ASSETS (android-v1.0.137):
+- ARAY-Android-1.0.137-release.apk (26 MB)
+  https://github.com/synclicen/ARAY/releases/download/android-v1.0.137/ARAY-Android-1.0.137-release.apk
+- ARAY-Android-1.0.137-debug.apk (29 MB)
+  https://github.com/synclicen/ARAY/releases/download/android-v1.0.137/ARAY-Android-1.0.137-debug.apk
+
+Stage Summary:
+- Diagnostic panel sekarang visible di Settings → Direct USB DSLR row
+- User bisa verify version (v1.0.137/ptp-v4.8.6) tanpa scan
+- "Test PTP Connection" button beri hasil lengkap: OpenSession + LiveView
+- Screenshot diagnostic alert → kita bisa diagnose persis masalahnya
+- Build sukses 189 detik, APK 26 MB live
+- User test: install v1.0.137, verify version di panel, tap Test PTP Connection,
+  screenshot hasilnya dan kirim ke kita.
