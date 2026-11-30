@@ -74,9 +74,8 @@ public class PTPCameraNativePlugin extends Plugin {
     private static final String TAG = "PTPCameraNative";
     private static final String ACTION_USB_PERMISSION = "com.aray.booth.USB_PERMISSION_PTP";
 
-    // v4.8.5: Plugin version — surfaced in error messages so we can verify which
-    // version the user has installed when they report issues.
-    private static final String PLUGIN_VERSION = "v1.0.136/ptp-v4.8.5";
+    // v4.8.6: Plugin version — surfaced in error messages + Settings diagnostic panel.
+    private static final String PLUGIN_VERSION = "v1.0.137/ptp-v4.8.6";
 
     // PTP USB class — Image (Still Image Capture)
     private static final int USB_CLASS_PTP = 6;          // 0x06 — Image class

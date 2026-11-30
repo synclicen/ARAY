@@ -68,6 +68,19 @@ export function SettingsPage() {
     }
   }, [refreshPtpCameras])
 
+  // v4.8.6: Also fetch plugin info immediately when camera_source = ptp_dslr
+  // so version is displayed even without scanning.
+  useEffect(() => {
+    if (settings?.camera_source === 'ptp_dslr' && (window as any).aray?.isAndroid) {
+      const cap = (window as any).Capacitor
+      if (cap?.Plugins?.PTPCameraNative) {
+        cap.Plugins.PTPCameraNative.getPluginInfo({}).then((info: any) => {
+          if (info?.version) setPtpPluginVersion(String(info.version))
+        }).catch(() => {})
+      }
+    }
+  }, [settings?.camera_source])
+
   const refreshUsbCameras = useCallback(async () => {
     const cap = (window as any).Capacitor
     if (!cap?.Plugins?.UVCCameraNative) return
@@ -251,6 +264,76 @@ export function SettingsPage() {
               hint="Scan DSLR yang terhubung langsung via kabel USB (PTP). Pilih kamera, lalu buka Booth."
             >
               <div className="space-y-2 w-full">
+                {/* v4.8.6: Diagnostic panel — visible version + test connection button */}
+                <div className="p-2 rounded-lg bg-purple-haze-500/10 border border-purple-haze-500/30 text-xs">
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-purple-haze-200 font-medium">PTP Diagnostic</span>
+                    <span className="text-silver-400 font-mono">
+                      {ptpPluginVersion || 'unknown — run scan'}
+                    </span>
+                  </div>
+                  <button
+                    onClick={async () => {
+                      const cap = (window as any).Capacitor
+                      if (!cap?.Plugins?.PTPCameraNative) {
+                        alert('Plugin PTPCameraNative tidak tersedia. Pastikan Android v1.0.136+.')
+                        return
+                      }
+                      try {
+                        // Get plugin info first
+                        const info = await cap.Plugins.PTPCameraNative.getPluginInfo({})
+                        const version = info?.version || 'unknown'
+                        const sessionOpen = info?.session_open || false
+                        const lastCode = info?.last_response_code || 0
+                        const lastName = info?.last_response_name || ''
+                        const currentDev = info?.current_device || 'none'
+
+                        // If we have a selected device, try to open + test live view
+                        const targetId = settings.camera_device_id
+                        let testResult = ''
+                        if (targetId) {
+                          try {
+                            await cap.Plugins.PTPCameraNative.requestPermission({ deviceId: targetId })
+                          } catch (e) {}
+                          try {
+                            const openResult = await cap.Plugins.PTPCameraNative.openCamera({ deviceId: targetId })
+                            testResult = `\n\nOpenCamera: SUCCESS\nDevice: ${openResult?.device || targetId}`
+                            // Try live view
+                            try {
+                              const lv = await cap.Plugins.PTPCameraNative.getLiveViewFrame({})
+                              testResult += `\nLiveView: ok=${lv?.ok} supported=${lv?.supported} enabled=${lv?.enabled}`
+                              if (lv?.base64) {
+                                testResult += ` (got ${lv.base64.length} chars base64 = ~${Math.round(lv.base64.length * 3/4/1024)}KB JPEG)`
+                              }
+                              if (lv?.message) testResult += `\n  msg: ${lv.message}`
+                            } catch (lvErr: any) {
+                              testResult += `\nLiveView error: ${lvErr?.message || lvErr}`
+                            }
+                          } catch (openErr: any) {
+                            testResult = `\n\nOpenCamera: FAILED\n${openErr?.message || openErr}`
+                          }
+                        } else {
+                          testResult = '\n\nNo device selected. Run Scan first.'
+                        }
+
+                        alert(
+                          `PTP Plugin Diagnostic\n\n` +
+                          `Plugin version: ${version}\n` +
+                          `Session open: ${sessionOpen}\n` +
+                          `Current device: ${currentDev}\n` +
+                          `Last PTP response: ${lastName} (0x${lastCode.toString(16)})` +
+                          testResult
+                        )
+                      } catch (e: any) {
+                        alert('Diagnostic error: ' + (e?.message || e))
+                      }
+                    }}
+                    className="aray-btn-silver text-xs w-full"
+                  >
+                    Test PTP Connection
+                  </button>
+                </div>
+
                 <button
                   onClick={async () => {
                     const cap = (window as any).Capacitor
