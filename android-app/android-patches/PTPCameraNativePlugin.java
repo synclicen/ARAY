@@ -1102,6 +1102,10 @@ public class PTPCameraNativePlugin extends Plugin {
      * Supports explicitTxId (OpenSession needs 0). Up to 8 container round-trips.
      * This replaces sendOperationWithDataPhase for the AlphaBooth-style code paths.
      */
+    private PtpResponse sendCommandAndReceive(int opCode, int[] params, int timeoutMs) {
+        return sendCommandAndReceive(opCode, params, timeoutMs, null);
+    }
+
     private PtpResponse sendCommandAndReceive(int opCode, int[] params, int timeoutMs, Integer explicitTxId) {
         PtpResponse result = new PtpResponse();
         if (connection == null || endpointOut == null || endpointIn == null) {
