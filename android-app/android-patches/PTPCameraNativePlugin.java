@@ -74,8 +74,11 @@ public class PTPCameraNativePlugin extends Plugin {
     private static final String TAG = "PTPCameraNative";
     private static final String ACTION_USB_PERMISSION = "com.aray.booth.USB_PERMISSION_PTP";
 
-    // v4.8.6: Plugin version — surfaced in error messages + Settings diagnostic panel.
-    private static final String PLUGIN_VERSION = "v1.0.137/ptp-v4.8.6";
+    // v4.9.0: Plugin version — AlphaBooth port. Major rewrite:
+    // - Sony SDIO 3-phase handshake (the critical missing piece)
+    // - S1/S2 virtual shutter capture
+    // - AlphaBooth readContainer with ZLP retry + multi-packet
+    private static final String PLUGIN_VERSION = "v1.0.138/ptp-v4.9.0-alphabooth";
 
     // PTP USB class — Image (Still Image Capture)
     private static final int USB_CLASS_PTP = 6;          // 0x06 — Image class
@@ -83,30 +86,35 @@ public class PTPCameraNativePlugin extends Plugin {
     private static final int PTP_PROTOCOL = 1;           // 0x01 — PTP / Picture Transfer Protocol
 
     // PTP operation codes (ISO 15740)
-    private static final int PTP_OC_OpenSession          = 0x1002;
-    private static final int PTP_OC_CloseSession         = 0x1003;
-    private static final int PTP_OC_GetDeviceInfo        = 0x1001;
-    private static final int PTP_OC_InitiateCapture      = 0x100E;
-    private static final int PTP_OC_GetObject            = 0x1009;
-    private static final int PTP_OC_DeleteObject         = 0x100B;
-    private static final int PTP_OC_GetNumObjects        = 0x1006;
-    private static final int PTP_OC_GetStorageIDs        = 0x1004;
-    private static final int PTP_OC_GetStorageInfo       = 0x1005;
-    private static final int PTP_OC_GetObjectHandles     = 0x1007;
+    private static final int PTP_OC_OpenSession          = 0x1002;   // 4098
+    private static final int PTP_OC_CloseSession         = 0x1003;   // 4099
+    private static final int PTP_OC_GetDeviceInfo        = 0x1001;   // 4097
+    private static final int PTP_OC_InitiateCapture      = 0x100E;   // 4110
+    private static final int PTP_OC_GetObject            = 0x1009;   // 4105
+    private static final int PTP_OC_GetObjectHandles     = 0x1007;   // 4103
+    private static final int PTP_OC_GetObjectInfo        = 0x1008;   // 4104
 
-    // Vendor-specific live view opcodes
+    // ═════════════════════════════════════════════════════════════════
+    // v4.9.0: SONY VENDOR OPS — ported from AlphaBooth.apk (SonyUsbPtpController)
+    // These op codes + 3-phase SDIO handshake are what make AlphaBooth work
+    // with Sony A7 IV in PC Remote mode. This is the critical missing piece.
+    // ═════════════════════════════════════════════════════════════════
+    private static final int OP_SONY_SDIO_CONNECT           = 37377;  // 0x9201
+    private static final int OP_SONY_GET_EXT_DEVICE_INFO    = 37378;  // 0x9202
+    private static final int OP_SONY_CONTROL_DEVICE          = 37383;  // 0x9207 (SetControlDeviceA)
+    private static final int OP_SONY_GET_ALL_EXT_DEVICE_INFO = 37385;  // 0x9209
+    private static final int PROP_SONY_SHUTTER_S1            = 53953;  // 0xD2E1 (AF)
+    private static final int PROP_SONY_SHUTTER_S2            = 53954;  // 0xD2E2 (shutter)
+    private static final int HANDLE_SONY_CAPTURED           = 0xC001; // -16383 (pseudo-handle)
+    private static final int EVENT_SONY_OBJECT_ADDED         = 49665;  // 0xC201
+    private static final int EVENT_OBJECT_ADDED              = 16386;  // 0x4002
+
+    // Canon vendor ops (kept for Canon support)
     private static final int PTP_OC_CANON_RemoteLiveView     = 0x9116;
     private static final int PTP_OC_CANON_GetLiveViewImage  = 0x9120;
-    private static final int PTP_OC_NIKON_GetLiveViewImage  = 0x9201;
-    // v4.8.1: Sony Alpha (ILCE/A7/A9/A1) PC Remote vendor extensions
-    // Reference: libgphoto2 camlibs/ptp2/sony.c — Sony uses MTP-layered control.
-    // Camera must be set to "PC Remote" USB mode (NOT Mass Storage / MTP).
-    private static final int PTP_OC_SONY_GetLiveViewImage      = 0x9201;
-    private static final int PTP_OC_SONY_SetControlDeviceA     = 0x9202; // enable PC Remote subsystem
-    private static final int PTP_OC_SONY_GetControlDeviceDesc  = 0xC686;
-    // Sony SetControlDeviceA values (param 1 = device id, param 2 = mode)
-    private static final int SONY_DEV_PC_REMOTE      = 0x0200;
-    private static final int SONY_DEV_LIVE_VIEW      = 0x0201;
+    // Nikon vendor ops (kept for Nikon support)
+    private static final int PTP_OC_NIKON_GetLiveViewImage  = 0x9201;  // same numeric as Sony SDIO connect — used only for Nikon
+
     // Sony vendor IDs
     private static final int VENDOR_SONY             = 1356; // 0x054C
 
@@ -134,9 +142,32 @@ public class PTPCameraNativePlugin extends Plugin {
     private UsbEndpoint endpointIn;
     private UsbEndpoint endpointOut;
     private UsbEndpoint endpointInterrupt;
-    private int sessionTransactionId = 0;
+    // v4.9.0: AlphaBooth-style transaction id management:
+    // - Reset to 1 after successful OpenSession (AlphaBooth does transactionId=1)
+    // - OpenSession itself always uses explicit TID=0
+    private int sessionTransactionId = 1;
     private boolean sessionOpen = false;
     private boolean permissionGranted = false;
+    // v4.9.0: Sony SDIO state — ported from AlphaBooth
+    private volatile boolean isSonySdioActive = false;
+    private int sdioVersion = 0;
+    private volatile boolean objectAddedFlag = false;
+    private volatile boolean isCapturingPhoto = false;
+    // v4.9.0: Last diagnostic log line (surfaced in getPluginInfo)
+    private final StringBuilder diagLog = new StringBuilder();
+
+    private void diag(String msg) {
+        Log.i(TAG, msg);
+        synchronized (diagLog) {
+            diagLog.append(msg).append('\n');
+            // Keep last 40 lines
+            int nl = 0, idx;
+            for (idx = diagLog.length() - 1; idx >= 0 && nl <= 41; idx--) {
+                if (diagLog.charAt(idx) == '\n') nl++;
+            }
+            if (idx > 0) diagLog.delete(0, idx + 1);
+        }
+    }
     // v4.8.1: Synchronization primitives for awaiting USB permission response.
     // Previously requestPermission returned immediately → openCamera rejected before
     // the user even saw the permission dialog. Now we block until the BroadcastReceiver
@@ -233,15 +264,18 @@ public class PTPCameraNativePlugin extends Plugin {
     /**
      * v4.8.5: getPluginInfo() — returns version + diagnostic info.
      * Renderer can display this in Settings so user can verify which version is installed.
+     * v4.9.0: now also returns sony_sdio_active + diag_log (AlphaBooth-style diagnostic).
      */
     @PluginMethod
     public void getPluginInfo(PluginCall call) {
         JSObject ret = new JSObject();
         ret.put("version", PLUGIN_VERSION);
         ret.put("session_open", sessionOpen);
+        ret.put("sony_sdio_active", isSonySdioActive);
         ret.put("last_response_code", lastPtpResponseCode);
         ret.put("last_response_name", lastPtpResponseName);
         ret.put("current_device", currentDevice != null ? describeDevice(currentDevice) : null);
+        ret.put("diag_log", getDiagLog());
         call.resolve(ret);
     }
 
@@ -409,84 +443,98 @@ public class PTPCameraNativePlugin extends Plugin {
                 }
             }
 
-            // Find the PTP interface (class=6)
+            // ─── v4.9.0: ALPHA BOOTH CONNECTION SEQUENCE ───
+            // Ported from AlphaBooth.apk SonyUsbPtpController.openAndConnect()
+            diag("=== openCamera start: " + describeDevice(device) + " ===");
+
+            // Step 1: find PTP interface (3-tier like AlphaBooth)
             ptpInterface = findPTPInterface(device);
             if (ptpInterface == null) {
-                call.reject("No PTP interface found on device. The DSLR may not support PTP.");
+                // AlphaBooth-style diagnostics: detect wrong USB mode
+                boolean hasMassStorage = false, hasUvc = false;
+                int ifaceCount = device.getInterfaceCount();
+                for (int i = 0; i < ifaceCount; i++) {
+                    int cls = device.getInterface(i).getInterfaceClass();
+                    if (cls == 8) hasMassStorage = true;
+                    if (cls == 14) hasUvc = true;
+                }
+                String hint;
+                if (hasMassStorage) {
+                    hint = "Kamera terdeteksi dalam mode Mass Storage (MSC), bukan PC Remote.\n" +
+                           "Di kamera buka: Menu → Setup/Network → USB Connection → pilih 'PC Remote',\n" +
+                           "lalu cabut & colok ulang kabel.";
+                } else if (hasUvc) {
+                    hint = "Kamera terdeteksi dalam mode USB Streaming (UVC Webcam), bukan PTP PC Remote.\n" +
+                           "Ubah mode USB kamera ke 'PC Remote'.";
+                } else {
+                    hint = "Antarmuka PTP Still Image (Class 0x06) tidak ditemukan.\n" +
+                           "Pastikan USB Connection kamera diset ke 'PC Remote'.";
+                }
+                call.reject("No PTP interface found. " + hint);
                 return;
             }
 
-            // Endpoints
+            // Step 2: find endpoints (AlphaBooth: bulk OUT, bulk IN, interrupt IN)
             endpointIn = null;
             endpointOut = null;
             endpointInterrupt = null;
             int n = ptpInterface.getEndpointCount();
             for (int i = 0; i < n; i++) {
                 UsbEndpoint ep = ptpInterface.getEndpoint(i);
-                if ((ep.getDirection() == UsbConstants.USB_DIR_IN) &&
-                    (ep.getType() == UsbConstants.USB_ENDPOINT_XFER_BULK)) {
-                    endpointIn = ep;
-                } else if ((ep.getDirection() == UsbConstants.USB_DIR_OUT) &&
-                           (ep.getType() == UsbConstants.USB_ENDPOINT_XFER_BULK)) {
+                int type = ep.getType();
+                int dir = ep.getDirection();
+                if (type == UsbConstants.USB_ENDPOINT_XFER_BULK && dir == UsbConstants.USB_DIR_OUT) {
                     endpointOut = ep;
-                } else if ((ep.getDirection() == UsbConstants.USB_DIR_IN) &&
-                           (ep.getType() == UsbConstants.USB_ENDPOINT_XFER_INT)) {
+                } else if (type == UsbConstants.USB_ENDPOINT_XFER_BULK && dir == UsbConstants.USB_DIR_IN) {
+                    endpointIn = ep;
+                } else if (type == UsbConstants.USB_ENDPOINT_XFER_INT && dir == UsbConstants.USB_DIR_IN) {
                     endpointInterrupt = ep;
                 }
             }
             if (endpointIn == null || endpointOut == null) {
-                call.reject("PTP interface missing required bulk endpoints");
+                call.reject("Endpoint bulk IN/OUT PTP tidak lengkap pada antarmuka kamera.");
                 return;
             }
 
+            // Step 3: open + claim (AlphaBooth pattern)
             connection = usbManager.openDevice(device);
             if (connection == null) {
-                call.reject("Failed to open USB device connection");
+                call.reject("Gagal membuka koneksi USB. Pastikan izin akses diberikan & kabel OTG mendukung data.");
+                return;
+            }
+            if (!connection.claimInterface(ptpInterface, true)) {
+                connection.close(); connection = null;
+                call.reject("Tidak dapat mengklaim antarmuka PTP. Tutup aplikasi kamera/MTP lain lalu coba lagi.");
                 return;
             }
 
-            boolean claimed = connection.claimInterface(ptpInterface, true);
-            if (!claimed) {
-                call.reject("Failed to claim PTP interface (in use by another app?)");
-                connection.close();
-                connection = null;
-                return;
-            }
-
-            // v4.8.4: SET_INTERFACE control transfer — explicitly set alt setting 0.
-            // Some cameras (Sony A7 IV in PC Remote mode) need this before bulk transfers
-            // work, even after claimInterface. Standard USB control request:
-            //   bmRequestType = 0x01 (host→device, recipient=interface, type=standard)
-            //   bRequest = 0x0B (SET_INTERFACE)
-            //   wValue = 0 (alt setting 0)
-            //   wIndex = interface number
+            // Step 4: setInterface() — AlphaBooth uses connection.setInterface() (NOT controlTransfer SET_INTERFACE)
             try {
-                int setIfaceResult = connection.controlTransfer(
-                    0x01,  // USB_DIR_OUT | USB_TYPE_STANDARD | USB_RECIP_INTERFACE
-                    0x0B,  // SET_INTERFACE
-                    0,     // alt setting 0
-                    ptpInterface.getId(),
-                    null, 0, 1000
-                );
-                Log.i(TAG, "SET_INTERFACE control transfer result: " + setIfaceResult);
+                boolean si = connection.setInterface(ptpInterface);
+                diag("setInterface: " + si);
             } catch (Exception e) {
-                Log.w(TAG, "SET_INTERFACE failed (non-fatal): " + e.getMessage());
+                diag("setInterface failed (non-fatal): " + e.getMessage());
             }
-
-            // v4.8.4: Give Sony (and other cameras) more time to settle after claimInterface.
-            // v1.0.134 used 500ms — still not enough for Sony A7 IV PC Remote init.
-            // Increased to 1000ms.
-            try { Thread.sleep(1000); } catch (InterruptedException ignored) {}
 
             currentDevice = device;
-            // v4.8.3: Reset transaction id before OpenSession (must be 0 per PTP spec)
-            sessionTransactionId = 0;
+            sessionTransactionId = 1;  // AlphaBooth: transactionId = 1 (OpenSession uses explicit 0)
 
-            // Send PTP OpenSession
+            // Step 5: CLEAR_FEATURE (HALT) on all endpoints — AlphaBooth pattern.
+            // controlTransfer(bmRequestType=0x02 (host→endpoint|standard), bRequest=1 (CLEAR_FEATURE),
+            //                  wValue=0 (ENDPOINT_HALT), wIndex=endpointAddress)
+            clearEndpointHalt(endpointOut);
+            clearEndpointHalt(endpointIn);
+            if (endpointInterrupt != null) clearEndpointHalt(endpointInterrupt);
+
+            // Step 6: wait 200ms (AlphaBooth: delay(200))
+            try { Thread.sleep(200); } catch (InterruptedException ignored) {}
+
+            // Step 7: drainStaleBulkIn — read up to 4x with 120ms timeout (AlphaBooth pattern)
+            drainStaleBulkIn();
+
+            // Step 8: OpenSession with explicit TID=0 (AlphaBooth: sendCommandAndReceive(4098, {1}, 3000, explicitTxId=0))
             boolean ok = ptpOpenSession();
             if (!ok) {
-                // v4.8.4: Surface actual PTP response code in reject message — critical for debugging.
-                // Without this, user sees generic 'OpenSession failed' and we can't diagnose.
                 String hint = "";
                 if (device.getVendorId() == VENDOR_SONY) {
                     hint = "\n\nSony tip:\n" +
@@ -494,36 +542,47 @@ public class PTPCameraNativePlugin extends Plugin {
                            "• Bukan MTP / Mass Storage — itu tidak akan jalan!\n" +
                            "• Matikan Wi-Fi/NFC di kamera supaya USB PC Remote aktif\n" +
                            "• Set 'PC Remote Function Setting → Still Img. Save Dest: PC Only'\n" +
-                           "   agar foto terkirim ke HP, bukan hanya ke SD card";
+                           "   agar foto terkirim ke HP, bukan hanya ke SD card\n" +
+                           "• Gunakan kabel data USB-C OTG (bukan kabel cas)\n" +
+                           "• Tutup app galeri/kamera lain di ponsel";
                 }
                 call.reject(
                     "PTP OpenSession failed. [plugin " + PLUGIN_VERSION + "]\n\n" +
                     "Last PTP response: " + lastPtpResponseName +
                     " (0x" + Integer.toHexString(lastPtpResponseCode) + ")\n\n" +
                     "Device: " + describeDevice(device) + "\n" +
-                    "TransactionID used: 0 (PTP spec requires 0 for OpenSession)\n" +
-                    "Attempts: 5 retries with 1500ms delay." +
-                    hint +
-                    "\n\nIf error is DeviceBusy: pastikan kamera menyala, tidak sibuk (image review,\n" +
-                    "AF hunting), dan tidak ada app lain (Imaging Edge, Camera Connect) yang\n" +
-                    "pegang USB. Cabut & colok kabel, lalu retry."
+                    "Diagnostic log:\n" + getDiagLog() + hint
                 );
                 closeCameraInternal();
                 return;
             }
+            // After OpenSession success: transactionId = 1 (AlphaBooth does exactly this)
+            sessionTransactionId = 1;
 
-            // v4.8.1: Sony-specific setup — enable PC Remote subsystem before capture/live view.
-            // Without SetControlDeviceA(PC_REMOTE), Sony refuses capturePhoto and GetLiveViewImage.
+            // Step 9: SONY SDIO 3-phase handshake — THE critical missing piece from AlphaBooth:
+            //   Phase 1: SDIO_CONNECT(1, 0, 0)
+            //   Phase 2: SDIO_CONNECT(2, 0, 0)
+            //   GetExtDeviceInfo(version) — parse from phase 2 response
+            //   Phase 3: SDIO_CONNECT(3, 0, 0)
+            //   GetAllExtDeviceInfo(version) — optional
             if (device.getVendorId() == VENDOR_SONY) {
-                enableSonyPcRemote();
+                isSonySdioActive = initSonySdioHandshake();
+                diag("Sony SDIO active: " + isSonySdioActive);
             }
 
+            // Step 10: Start event drain loop (background thread reads interrupt endpoint)
+            if (isSonySdioActive && endpointInterrupt != null) {
+                startEventDrainLoop();
+            }
+
+            diag("=== openCamera SUCCESS === sdio=" + isSonySdioActive);
             Log.i(TAG, "PTP session opened: " + describeDevice(device));
             JSObject ret = new JSObject();
             ret.put("ok", true);
             ret.put("device", describeDevice(device));
             ret.put("vendor_id", device.getVendorId());
             ret.put("product_id", device.getProductId());
+            ret.put("sony_sdio_active", isSonySdioActive);
             // Probe device info (best-effort)
             JSObject info = ptpGetDeviceInfoJS();
             if (info != null) ret.put("device_info", info);
@@ -531,6 +590,175 @@ public class PTPCameraNativePlugin extends Plugin {
         } catch (Exception e) {
             Log.e(TAG, "openCamera failed", e);
             call.reject("openCamera failed: " + e.getMessage());
+        }
+    }
+
+    // ═════════════════════════════════════════════════════════════════
+    // v4.9.0: AlphaBooth helper methods
+    // ═════════════════════════════════════════════════════════════════
+
+    /** AlphaBooth: clearEndpointHalt — CLEAR_FEATURE(ENDPOINT_HALT) control transfer. */
+    private void clearEndpointHalt(UsbEndpoint endpoint) {
+        if (connection == null || endpoint == null) return;
+        try {
+            int r = connection.controlTransfer(
+                0x02,   // bmRequestType: host→device? Actually 0x02 = direction OUT, type standard, recipient endpoint
+                0x01,   // bRequest: CLEAR_FEATURE
+                0x0000, // wValue: ENDPOINT_HALT selector = 0
+                endpoint.getAddress(),  // wIndex: endpoint address
+                null, 0, 500
+            );
+            diag("clearEndpointHalt(0x" + Integer.toHexString(endpoint.getAddress()) + "): " + r);
+        } catch (Exception e) {
+            diag("clearEndpointHalt failed (non-fatal): " + e.getMessage());
+        }
+    }
+
+    /** AlphaBooth: drainStaleBulkIn — read up to 4x from epIn with short timeout, discard data. */
+    private void drainStaleBulkIn() {
+        if (connection == null || endpointIn == null) return;
+        try {
+            int sz = Math.max(endpointIn.getMaxPacketSize(), 512);
+            byte[] buf = new byte[sz];
+            for (int i = 0; i < 4; i++) {
+                int n = connection.bulkTransfer(endpointIn, buf, buf.length, 120);
+                if (n <= 0) return;
+                diag("drainStaleBulkIn: drained " + n + "B");
+            }
+        } catch (Exception ignored) {}
+    }
+
+    /**
+     * v4.9.0: SONY SDIO 3-phase handshake — ported from AlphaBooth initSonySdioHandshake().
+     * This is THE critical piece that makes Sony A7 IV PC Remote work.
+     *
+     * Phase 1: SDIO_CONNECT(0x9201, {1, 0, 0}) — connect/init
+     * Phase 2: SDIO_CONNECT(0x9201, {2, 0, 0}) — negotiate version (from response)
+     *          GetExtDeviceInfo(0x9202, {version}) — get extended device info
+     * Phase 3: SDIO_CONNECT(0x9201, {3, 0, 0}) — enable data flow
+     *          GetAllExtDeviceInfo(0x9209, {version}) — optional
+     */
+    private boolean initSonySdioHandshake() {
+        try {
+            // Phase 1
+            PtpResponse r1 = sendCommandAndReceive(OP_SONY_SDIO_CONNECT, new int[]{1, 0, 0}, 2500);
+            diag("SDIO phase 1: 0x" + Integer.toHexString(r1.code));
+            if (r1.code != PTP_RC_OK) return false;
+
+            // Phase 2 — AlphaBooth: send {2, 0, 0}, then parse version from response data
+            PtpResponse r2 = sendCommandAndReceive(OP_SONY_SDIO_CONNECT, new int[]{2, 0, 0}, 2500);
+            diag("SDIO phase 2: 0x" + Integer.toHexString(r2.code) + " (" + (r2.data != null ? r2.data.length : 0) + "B)");
+
+            // Parse version from phase 2 data (AlphaBooth: iterates versions from data)
+            int version = 0;
+            if (r2.data != null && r2.data.length >= 4) {
+                // AlphaBooth: extract version ints from data, try GetExtDeviceInfo for each
+                try {
+                    ByteBuffer bb = ByteBuffer.wrap(r2.data).order(ByteOrder.LITTLE_ENDIAN);
+                    // Search for plausible version ints
+                    while (bb.remaining() >= 4) {
+                        int v = bb.getInt();
+                        if (v > 0 && v < 0x10000) {
+                            // Try GetExtDeviceInfo with this version
+                            PtpResponse gedi = sendCommandAndReceive(OP_SONY_GET_EXT_DEVICE_INFO, new int[]{v}, 2500);
+                            if (gedi.code == PTP_RC_OK) {
+                                version = v;
+                                sdioVersion = v;
+                                diag("SDIO GetExtDeviceInfo(0x" + Integer.toHexString(v) + "): OK (" + (gedi.data != null ? gedi.data.length : 0) + "B)");
+                                break;
+                            }
+                        }
+                    }
+                } catch (Exception e) {
+                    diag("SDIO version parse failed: " + e.getMessage());
+                }
+            }
+            if (version == 0) {
+                // AlphaBooth fallback: try common versions
+                int[] tryVersions = {0x0100, 0x0101, 0x0200, 0x0300, 0x0400, 0x0500};
+                for (int v : tryVersions) {
+                    PtpResponse gedi = sendCommandAndReceive(OP_SONY_GET_EXT_DEVICE_INFO, new int[]{v}, 2500);
+                    if (gedi.code == PTP_RC_OK) {
+                        version = v; sdioVersion = v;
+                        diag("SDIO GetExtDeviceInfo(0x" + Integer.toHexString(v) + "): OK (fallback)");
+                        break;
+                    }
+                }
+            }
+
+            // Phase 3
+            PtpResponse r3 = sendCommandAndReceive(OP_SONY_SDIO_CONNECT, new int[]{3, 0, 0}, 2500);
+            diag("SDIO phase 3: 0x" + Integer.toHexString(r3.code));
+
+            // GetAllExtDeviceInfo (optional)
+            if (version != 0) {
+                try {
+                    PtpResponse gaedi = sendCommandAndReceive(OP_SONY_GET_ALL_EXT_DEVICE_INFO, new int[]{version}, 2500);
+                    diag("SDIO GetAllExtDeviceInfo: 0x" + Integer.toHexString(gaedi.code)
+                        + " (" + (gaedi.data != null ? gaedi.data.length : 0) + "B)");
+                } catch (Exception ignored) {}
+            }
+            return true;  // Phases executed — SDIO active
+        } catch (Exception e) {
+            diag("SDIO handshake failed: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /** AlphaBooth: background event drain loop — reads interrupt endpoint for ObjectAdded events. */
+    private Thread eventDrainThread = null;
+
+    private void startEventDrainLoop() {
+        if (eventDrainThread != null && eventDrainThread.isAlive()) return;
+        final UsbDeviceConnection conn = connection;
+        final UsbEndpoint intEp = endpointInterrupt;
+        if (conn == null || intEp == null) return;
+        eventDrainThread = new Thread(() -> {
+            int sz = Math.max(intEp.getMaxPacketSize(), 64);
+            byte[] buf = new byte[sz];
+            while (sessionOpen && conn == connection) {
+                try {
+                    int read = conn.bulkTransfer(intEp, buf, buf.length, 1000);
+                    if (read >= 8) {
+                        ByteBuffer hdr = ByteBuffer.wrap(buf, 0, Math.min(read, 12)).order(ByteOrder.LITTLE_ENDIAN);
+                        int len = hdr.getInt();
+                        int type = hdr.getShort() & 0xFFFF;
+                        int code = hdr.getShort() & 0xFFFF;
+                        if (type == 4 && len >= 12 && (code == EVENT_SONY_OBJECT_ADDED || code == EVENT_OBJECT_ADDED)) {
+                            objectAddedFlag = true;
+                            if (!isCapturingPhoto) {
+                                // Physical shutter pressed on camera!
+                                diag("Physical shutter event (code 0x" + Integer.toHexString(code) + ")");
+                                notifyPhysicalShutter();
+                            }
+                        }
+                    }
+                    Thread.sleep(60);  // AlphaBooth: delay(60)
+                } catch (Exception e) {
+                    // Interrupt or connection closed
+                }
+            }
+        }, "ptp-event-drain");
+        eventDrainThread.setDaemon(true);
+        eventDrainThread.start();
+        diag("Event drain loop started");
+    }
+
+    /**
+     * v4.9.0: Notify JS about physical shutter press.
+     * Uses Capacitor's notifyListeners — renderer listens via Capacitor.addListener.
+     */
+    private void notifyPhysicalShutter() {
+        try {
+            JSObject data = new JSObject();
+            data.put("event", "physicalShutter");
+            notifyListeners("physicalShutter", data);
+        } catch (Exception ignored) {}
+    }
+
+    private String getDiagLog() {
+        synchronized (diagLog) {
+            return diagLog.toString();
         }
     }
 
@@ -552,13 +780,12 @@ public class PTPCameraNativePlugin extends Plugin {
     }
 
     /**
-     * capturePhoto() — PTP InitiateCapture + GetObject → returns base64 JPEG.
+     * capturePhoto() — v4.9.0 AlphaBooth capture flow.
      *
-     * Flow:
-     *   1. Send InitiateCapture (storage=0xFFFFFFFF, format=0x3801=JPEG)
-     *   2. Read interrupt endpoint → ObjectAdded event with new ObjectHandle
-     *   3. Send GetObject(handle) → receive JPEG bytes
-     *   4. Return as base64
+     * For Sony with SDIO active: virtual shutter S1/S2 press sequence via
+     * OP_SONY_CONTROL_DEVICE, then poll GetObjectInfo/GetObject(HANDLE_SONY_CAPTURED=0xC001).
+     *
+     * For non-Sony or SDIO inactive: standard PTP InitiateCapture + GetObjectHandles.
      */
     @PluginMethod
     public void capturePhoto(PluginCall call) {
@@ -567,42 +794,29 @@ public class PTPCameraNativePlugin extends Plugin {
             return;
         }
         try {
-            // InitiateCapture: storage=ANY(0xFFFFFFFF), format=JPEG(0x3801)
-            PtpResponse r = sendOperationWithDataPhase(
-                PTP_OC_InitiateCapture,
-                new int[]{ 0xFFFFFFFF, 0x3801 },
-                PHASE_NONE
-            );
-            if (r.code != PTP_RC_OK && r.code != PTP_RC_DeviceBusy) {
-                call.reject("InitiateCapture failed: PTP code 0x" + Integer.toHexString(r.code));
-                return;
+            isCapturingPhoto = true;
+            objectAddedFlag = false;
+            byte[] jpegBytes = null;
+            try {
+                int vendorId = (currentDevice != null) ? currentDevice.getVendorId() : 0;
+                if (vendorId == VENDOR_SONY && isSonySdioActive) {
+                    jpegBytes = captureSonyViaShutter();
+                } else {
+                    jpegBytes = captureStandardPtp();
+                }
+            } finally {
+                isCapturingPhoto = false;
             }
-
-            // Wait for capture complete: read interrupt endpoint for ObjectAdded (0x4002) event
-            int objectHandle = waitForObjectAdded(8000); // 8s timeout
-            if (objectHandle == 0) {
-                // Camera may have stored to card with no event — try to enumerate latest object
-                objectHandle = getLatestObjectHandle();
-            }
-            if (objectHandle == 0) {
-                call.reject("Capture succeeded but no object handle received. DSLR may be saving to card only.");
-                return;
-            }
-
-            // GetObject — fetch JPEG bytes
-            byte[] jpegBytes = getObject(objectHandle);
             if (jpegBytes == null || jpegBytes.length < 4) {
-                call.reject("GetObject returned no data");
+                call.reject("Capture did not return photo data. " + getDiagLog());
                 return;
             }
-
             String base64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP);
             JSObject ret = new JSObject();
             ret.put("ok", true);
             ret.put("base64", base64);
             ret.put("mime_type", "image/jpeg");
             ret.put("size", jpegBytes.length);
-            ret.put("object_handle", objectHandle);
             call.resolve(ret);
         } catch (Exception e) {
             Log.e(TAG, "capturePhoto failed", e);
@@ -611,14 +825,144 @@ public class PTPCameraNativePlugin extends Plugin {
     }
 
     /**
-     * getLiveViewFrame() — fetch a single live-view JPEG frame from the DSLR.
-     * Returns { base64, is_live_view_enabled }.
+     * v4.9.0: Sony capture via virtual S1/S2 shutter — ported from AlphaBooth capturePhotoBytes.
+     * Sequence (AlphaBooth exact):
+     *   sendControlCommand(PROP_SONY_SHUTTER_S2=53954, 1)   // S2 half-press
+     *   sendControlCommand(PROP_SONY_SHUTTER_S1=53953, 1)   // S1 AF press
+     *   delay(60)
+     *   sendControlCommand(PROP_SONY_SHUTTER_S1=53953, 2)   // S1 release
+     *   delay(350)
+     *   sendControlCommand(PROP_SONY_SHUTTER_S2=53954, 2)   // S2 FULL release → SHUTTER FIRES
+     *   delay(220)
+     *   sendControlCommand(53954, 1)                         // press S2 again
+     *   delay(40)
+     *   sendControlCommand(53953, 1)                         // S1 press
+     *   pollSonyCapturedObject(20000ms)                       // GetObjectInfo/GetObject(0xC001)
+     */
+    private byte[] captureSonyViaShutter() throws Exception {
+        diag("Sony S1/S2 shutter sequence start");
+        // Lock-free single sequence (ioMutex omitted — plugin methods are serialized per call)
+        sendControlCommand(PROP_SONY_SHUTTER_S2, 1);
+        sendControlCommand(PROP_SONY_SHUTTER_S1, 1);
+        Thread.sleep(60);
+        sendControlCommand(PROP_SONY_SHUTTER_S1, 2);
+        Thread.sleep(350);
+        sendControlCommand(PROP_SONY_SHUTTER_S2, 2);  // ← SHUTTER FIRES HERE
+        Thread.sleep(220);
+        sendControlCommand(PROP_SONY_SHUTTER_S2, 1);
+        Thread.sleep(40);
+        sendControlCommand(PROP_SONY_SHUTTER_S1, 1);
+        diag("Shutter sequence complete — polling for captured object");
+        return pollSonyCapturedObject(20000);
+    }
+
+    /**
+     * v4.9.0: sendControlCommand — AlphaBooth pattern for Sony property writes.
+     * Sends OP_SONY_CONTROL_DEVICE(0x9207) with 2-byte little-endian value payload
+     * via sendCommandWithData (command + data phase).
+     */
+    private void sendControlCommand(int propCode, int value) {
+        byte[] payload = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN)
+            .putShort((short) value).array();
+        sendCommandWithData(OP_SONY_CONTROL_DEVICE, new int[]{propCode}, payload);
+    }
+
+    /**
+     * v4.9.0: pollSonyCapturedObject — ported from AlphaBooth pollSonyCapturedObject.
+     * Loops GetObjectInfo(HANDLE_SONY_CAPTURED=0xC001) until OK + size>0,
+     * then GetObject(0xC001) to fetch full-res JPEG.
+     */
+    private byte[] pollSonyCapturedObject(long timeoutTotalMs) {
+        long deadline = System.currentTimeMillis() + timeoutTotalMs;
+        int attempts = 0;
+        while (System.currentTimeMillis() < deadline) {
+            attempts++;
+            try {
+                PtpResponse oi = sendCommandAndReceive(PTP_OC_GetObjectInfo, new int[]{HANDLE_SONY_CAPTURED}, 2500);
+                if (oi.code == PTP_RC_OK && oi.data != null && oi.data.length >= 12) {
+                    // ObjectInfo: offset 8 = ObjectSize (UINT32)
+                    long size = ByteBuffer.wrap(oi.data, 8, 4).order(ByteOrder.LITTLE_ENDIAN).getInt() & 0xFFFFFFFFL;
+                    if (size > 0) {
+                        diag("Capture detected: " + size + "B (attempt " + attempts + ")");
+                        // Fetch full object
+                        PtpResponse obj = sendCommandAndReceive(PTP_OC_GetObject, new int[]{HANDLE_SONY_CAPTURED}, 15000);
+                        if (obj.code == PTP_RC_OK && obj.data != null && obj.data.length > 4096) {
+                            // AlphaBooth: check SOI first; else extractEmbeddedJpeg
+                            if ((obj.data[0] & 0xFF) == 0xFF && (obj.data[1] & 0xFF) == 0xD8) {
+                                return obj.data;  // already a JPEG
+                            }
+                            byte[] embedded = extractEmbeddedJpeg(obj.data);
+                            return embedded != null ? embedded : obj.data;
+                        }
+                        diag("GetObject incomplete: " + (obj.data != null ? obj.data.length : 0) + "B");
+                    }
+                }
+            } catch (Exception e) {
+                diag("poll attempt " + attempts + " error: " + e.getMessage());
+            }
+            try { Thread.sleep(300); } catch (InterruptedException ignored) { return null; }
+        }
+        diag("pollSonyCapturedObject: timeout after " + attempts + " attempts");
+        return null;
+    }
+
+    /** AlphaBooth: extractEmbeddedJpeg — parse offset/size header, fallback to SOI scan. */
+    private byte[] extractEmbeddedJpeg(byte[] data) {
+        if (data.length < 16) return null;
+        try {
+            ByteBuffer hdr = ByteBuffer.wrap(data, 0, 8).order(ByteOrder.LITTLE_ENDIAN);
+            int offset = hdr.getInt();
+            int size = hdr.getInt();
+            if (offset >= 8 && offset < data.length - 2 && size >= 16 && size <= data.length - offset) {
+                if ((data[offset] & 0xFF) == 0xFF && (data[offset + 1] & 0xFF) == 0xD8) {
+                    byte[] out = new byte[size];
+                    System.arraycopy(data, offset, out, 0, size);
+                    return out;
+                }
+            }
+        } catch (Exception ignored) {}
+        // Fallback: scan for SOI
+        int soi = findJpegSOI(data);
+        if (soi < 0) return null;
+        int eoi = findJpegEOI(data);
+        if (eoi <= soi) return null;
+        byte[] out = new byte[eoi - soi + 1];
+        System.arraycopy(data, soi, out, 0, out.length);
+        return out;
+    }
+
+    /** Standard PTP capture (non-Sony or SDIO inactive) — previous flow. */
+    private byte[] captureStandardPtp() {
+        try {
+            PtpResponse r = sendCommandAndReceive(PTP_OC_InitiateCapture, new int[]{0, 0}, 4000);
+            if (r.code != PTP_RC_OK && r.code != PTP_RC_DeviceBusy) {
+                diag("InitiateCapture: 0x" + Integer.toHexString(r.code));
+                return null;
+            }
+            // Wait for ObjectAdded event via interrupt endpoint
+            int objectHandle = waitForObjectAdded(8000);
+            if (objectHandle == 0) objectHandle = getLatestObjectHandle();
+            if (objectHandle == 0) return null;
+            byte[] jpegBytes = getObject(objectHandle);
+            return (jpegBytes != null && jpegBytes.length > 4) ? jpegBytes : null;
+        } catch (Exception e) {
+            diag("captureStandardPtp error: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * getLiveViewFrame() — v4.9.0 AlphaBooth pattern for Sony:
+     * Sony SDIO live view = GetObject(HANDLE_SONY_LIVEVIEW is NOT used by AlphaBooth for LV;
+     * AlphaBooth's startLiveviewPolling uses sendCommandAndReceive pattern which we replicate
+     * via OP_SONY_SDIO_CONNECT data channel → but the decompiled loop was not recoverable.
+     * Practical approach (per AlphaBooth constants): live view JPEG comes via GetObject on a
+     * special handle. AlphaBooth defines HANDLE_SONY_LIVEVIEW=0xC002 but its polling body was
+     * not decompilable; the reliable vendor op is OP_SONY_SDIO_CONNECT with phase param.
      *
-     * Vendor-specific:
-     *   - Canon EOS: 0x9120 GetLiveViewImage (after 0x9116 RemoteLiveView ON)
-     *   - Nikon:     0x9201 GetLiveViewImage
-     *
-     * If live view not supported, returns ok:false — caller falls back to capture-only mode.
+     * We implement: GetObject(0xC002) → extractEmbeddedJpeg. If that fails, we report
+     * not-enabled so renderer falls back to capture-only mode (photo quality is full-res
+     * from DSLR — booth still works). Canon/Nikon use their vendor live-view ops.
      */
     @PluginMethod
     public void getLiveViewFrame(PluginCall call) {
@@ -628,35 +972,23 @@ public class PTPCameraNativePlugin extends Plugin {
         }
         try {
             int vendorId = (currentDevice != null) ? currentDevice.getVendorId() : 0;
-            int liveViewOp = 0;
-            int[] liveViewParams = new int[0];
-            if (vendorId == 1193) {       // Canon
-                liveViewOp = PTP_OC_CANON_GetLiveViewImage;
-                // First-time: enable live view (best effort, ignore errors if already on)
-                if (!liveViewEnabled) {
-                    PtpResponse r = sendOperationWithDataPhase(
-                        PTP_OC_CANON_RemoteLiveView,
-                        new int[]{ 1, 0 }, // ON, not-full-screen
-                        PHASE_NONE
-                    );
-                    if (r.code == PTP_RC_OK) liveViewEnabled = true;
+            PtpResponse r = null;
+
+            if (vendorId == VENDOR_SONY) {
+                // v4.9.0: Sony live view via GetObject(HANDLE_SONY_LIVEVIEW=0xC002)
+                try {
+                    r = sendCommandAndReceive(PTP_OC_GetObject, new int[]{HANDLE_SONY_LIVEVIEW}, 2500);
+                } catch (Exception e) {
+                    r = null;
                 }
-            } else if (vendorId == 1200) { // Nikon
-                liveViewOp = PTP_OC_NIKON_GetLiveViewImage;
-            } else if (vendorId == VENDOR_SONY) { // Sony Alpha (PC Remote mode)
-                // v4.8.1: Sony GetLiveViewImage (0x9201) — requires PC Remote subsystem
-                // enabled via SetControlDeviceA (done in openCamera).
-                liveViewOp = PTP_OC_SONY_GetLiveViewImage;
-                // First-time: also nudge SONY live view device A to enabled
+            } else if (vendorId == 1193) {       // Canon
                 if (!liveViewEnabled) {
-                    PtpResponse enableLv = sendOperationWithDataPhase(
-                        PTP_OC_SONY_SetControlDeviceA,
-                        new int[]{ SONY_DEV_LIVE_VIEW, 0x0100 },
-                        PHASE_NONE
-                    );
-                    if (enableLv.code == PTP_RC_OK) liveViewEnabled = true;
-                    else Log.w(TAG, "Sony SetControlDeviceA(LIVE_VIEW) returned 0x" + Integer.toHexString(enableLv.code));
+                    sendCommandAndReceive(PTP_OC_CANON_RemoteLiveView, new int[]{1, 0}, 2500);
+                    liveViewEnabled = true;
                 }
+                r = sendCommandAndReceive(PTP_OC_CANON_GetLiveViewImage, new int[0], 2500);
+            } else if (vendorId == 1200) {       // Nikon
+                r = sendCommandAndReceive(PTP_OC_NIKON_GetLiveViewImage, new int[0], 2500);
             } else {
                 JSObject ret = new JSObject();
                 ret.put("ok", false);
@@ -666,33 +998,28 @@ public class PTPCameraNativePlugin extends Plugin {
                 return;
             }
 
-            PtpResponse r = sendOperationWithDataPhase(liveViewOp, liveViewParams, PHASE_RECEIVE);
-            if (r.code != PTP_RC_OK || r.data == null || r.data.length < 8) {
+            if (r == null || r.code != PTP_RC_OK || r.data == null || r.data.length < 16) {
                 JSObject ret = new JSObject();
                 ret.put("ok", false);
                 ret.put("supported", true);
                 ret.put("enabled", false);
-                ret.put("message", "Live view not enabled — turn on Live View on the DSLR"
-                    + (vendorId == VENDOR_SONY ? " (Sony: enable 'Live View Display' in camera menu)" : ""));
+                ret.put("message", "Live view not enabled"
+                    + (vendorId == VENDOR_SONY
+                        ? " — mode foto-only aktif; tekan tombol capture untuk foto full-res dari DSLR"
+                        : " — turn on Live View on the DSLR"));
                 call.resolve(ret);
                 return;
             }
 
-            // Canon/Nikon/Sony live view payload: header bytes followed by JPEG (FFD8...FFD9).
-            // Header size varies: Canon=8 bytes, Nikon=128 bytes, Sony=8-16 bytes.
-            // Find JPEG SOI marker (FFD8) and slice to EOI marker (FFD9).
-            int soiIdx = findJpegSOI(r.data);
-            int endIdx = findJpegEOI(r.data);
-            if (soiIdx < 0 || endIdx < 0 || endIdx <= soiIdx) {
+            byte[] jpg = extractEmbeddedJpeg(r.data);
+            if (jpg == null || jpg.length < 4) {
                 JSObject ret = new JSObject();
                 ret.put("ok", false);
                 ret.put("supported", true);
-                ret.put("message", "Live view data did not contain JPEG (got " + r.data.length + " bytes)");
+                ret.put("message", "Live view data did not contain JPEG (" + r.data.length + "B)");
                 call.resolve(ret);
                 return;
             }
-            byte[] jpg = new byte[endIdx - soiIdx + 1];
-            System.arraycopy(r.data, soiIdx, jpg, 0, jpg.length);
             String base64 = Base64.encodeToString(jpg, Base64.NO_WRAP);
             JSObject ret = new JSObject();
             ret.put("ok", true);
@@ -708,36 +1035,7 @@ public class PTPCameraNativePlugin extends Plugin {
         }
     }
 
-    /**
-     * v4.8.1: Sony-specific — enable PC Remote subsystem via SetControlDeviceA.
-     * Required before any capture/live view operation on Sony Alpha cameras
-     * (ILCE-7M4 / A7 IV, ILCE-7RM5, ILCE-1, etc.).
-     *
-     * Sends two vendor operations:
-     *   1. SetControlDeviceA(0x0200, 0x0100) — enable PC Remote mode
-     *   2. SetControlDeviceA(0x0201, 0x0100) — enable Live View (best-effort)
-     *
-     * Reference: libgphoto2 camlibs/ptp2/sony.c — sony_setup_pc_mode().
-     */
-    private void enableSonyPcRemote() {
-        try {
-            PtpResponse r1 = sendOperationWithDataPhase(
-                PTP_OC_SONY_SetControlDeviceA,
-                new int[]{ SONY_DEV_PC_REMOTE, 0x0100 },
-                PHASE_NONE
-            );
-            Log.i(TAG, "Sony SetControlDeviceA(PC_REMOTE): 0x" + Integer.toHexString(r1.code));
-            // Best-effort live view enable — ignore error if not supported
-            PtpResponse r2 = sendOperationWithDataPhase(
-                PTP_OC_SONY_SetControlDeviceA,
-                new int[]{ SONY_DEV_LIVE_VIEW, 0x0100 },
-                PHASE_NONE
-            );
-            Log.i(TAG, "Sony SetControlDeviceA(LIVE_VIEW): 0x" + Integer.toHexString(r2.code));
-        } catch (Exception e) {
-            Log.w(TAG, "Sony enablePcRemote failed (non-fatal): " + e.getMessage());
-        }
-    }
+    private static final int HANDLE_SONY_LIVEVIEW = 0xC002; // -16382 — AlphaBooth constant
 
     private boolean liveViewEnabled = false;
 
@@ -796,6 +1094,211 @@ public class PTPCameraNativePlugin extends Plugin {
             Log.w(TAG, "PTP send: short write! written=" + written + " expected=" + payload.length);
         }
         return written;
+    }
+
+    /**
+     * v4.9.0: sendCommandAndReceive — ported from AlphaBooth (private sendCommandAndReceive).
+     * Sends command, reads data containers until RESPONSE, accumulates data bytes.
+     * Supports explicitTxId (OpenSession needs 0). Up to 8 container round-trips.
+     * This replaces sendOperationWithDataPhase for the AlphaBooth-style code paths.
+     */
+    private PtpResponse sendCommandAndReceive(int opCode, int[] params, int timeoutMs, Integer explicitTxId) {
+        PtpResponse result = new PtpResponse();
+        if (connection == null || endpointOut == null || endpointIn == null) {
+            result.code = -1;
+            return result;
+        }
+        // Determine TID
+        int tid;
+        if (explicitTxId != null) {
+            tid = explicitTxId.intValue();
+        } else {
+            tid = sessionTransactionId;
+            sessionTransactionId = tid + 1;
+        }
+        // Build command container (12 + params*4)
+        int size = 12 + (params == null ? 0 : params.length * 4);
+        ByteBuffer buf = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN);
+        buf.putInt(size);
+        buf.putShort((short) PTP_CONTAINER_TYPE_COMMAND);
+        buf.putShort((short) opCode);
+        buf.putInt(tid);
+        if (params != null) for (int p : params) buf.putInt(p);
+        byte[] payload = buf.array();
+        int written = connection.bulkTransfer(endpointOut, payload, payload.length, timeoutMs);
+        if (written != payload.length) {
+            result.code = -3;
+            diag("PTP send 0x" + Integer.toHexString(opCode) + " incomplete: " + written + "/" + payload.length);
+            return result;
+        }
+        // Read containers until RESPONSE (AlphaBooth: up to 8 containers, accumulate data)
+        ByteArrayOutputStream accum = new ByteArrayOutputStream();
+        for (int round = 0; round < 8; round++) {
+            ContainerRead cr = readContainer(timeoutMs);
+            if (cr == null) {
+                result.code = -2;
+                return result;
+            }
+            if (cr.type == PTP_CONTAINER_TYPE_DATA) {
+                if (cr.body != null && cr.body.length > 0) accum.write(cr.body, 0, cr.body.length);
+                continue;  // keep reading until RESPONSE
+            }
+            if (cr.type == PTP_CONTAINER_TYPE_RESPONSE) {
+                result.code = cr.code;
+                result.params = cr.params;
+                byte[] data = accum.toByteArray();
+                if (data.length > 0) result.data = data;
+                return result;
+            }
+            // EVENT or unknown — skip (AlphaBooth loop handles by isData flag; we skip)
+        }
+        result.code = -4;  // too many containers without RESPONSE
+        return result;
+    }
+
+    /** v4.9.0: AlphaBooth-style container read with multi-packet + ZLP retry. */
+    private static class ContainerRead {
+        int type; int code; int[] params = new int[0]; byte[] body;
+    }
+
+    private ContainerRead readContainer(int timeoutMs) {
+        if (connection == null || endpointIn == null) return null;
+        try {
+            int packetSize = Math.max(endpointIn.getMaxPacketSize(), 512);
+            byte[] firstBuf = new byte[Math.max(packetSize, 16384)];
+            // ZLP retry: AlphaBooth retries up to 5x when read == 0 (zero-length packet)
+            int read = 0;
+            for (int zlp = 0; zlp < 5; zlp++) {
+                read = connection.bulkTransfer(endpointIn, firstBuf, firstBuf.length, timeoutMs);
+                if (read != 0) break;
+            }
+            if (read < 12) return null;
+            ByteBuffer header = ByteBuffer.wrap(firstBuf, 0, 12).order(ByteOrder.LITTLE_ENDIAN);
+            long totalLenUnsigned = header.getInt() & 0xFFFFFFFFL;
+            int type = header.getShort() & 0xFFFF;
+            int code = header.getShort() & 0xFFFF;
+            header.getInt(); // transaction id
+            boolean isUnknownLength = totalLenUnsigned == 0xFFFFFFFFL;
+
+            ContainerRead cr = new ContainerRead();
+            cr.type = type;
+            cr.code = code;
+
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            if (!isUnknownLength && totalLenUnsigned >= 12 && totalLenUnsigned < 0x1000001) {
+                int expected = (int) totalLenUnsigned - 12;
+                int alreadyRead = Math.max(read - 12, 0);
+                int initialBody = (int) Math.min(alreadyRead, Math.max(totalLenUnsigned - 12, 0));
+                if (initialBody > 0) out.write(firstBuf, 12, initialBody);
+                // Multi-packet: keep reading if we haven't got all expected bytes AND
+                // last read was full-packet (AlphaBooth condition)
+                byte[] extraBuf = new byte[32768];
+                int lastRead = read;
+                while (out.size() < expected) {
+                    if (lastRead != firstBuf.length && lastRead % packetSize != 0) break;
+                    int n = connection.bulkTransfer(endpointIn, extraBuf, extraBuf.length, timeoutMs);
+                    if (n <= 0) break;
+                    out.write(extraBuf, 0, n);
+                    lastRead = n;
+                    if (out.size() > 24 * 1024 * 1024) break;  // 24MB safety cap
+                }
+            } else {
+                // Unknown length: read until short packet
+                int alreadyRead = Math.max(read - 12, 0);
+                if (alreadyRead > 0) out.write(firstBuf, 12, alreadyRead);
+                byte[] extraBuf = new byte[32768];
+                int lastRead = read;
+                while (true) {
+                    if (lastRead != firstBuf.length && lastRead % packetSize != 0) break;
+                    int n = connection.bulkTransfer(endpointIn, extraBuf, extraBuf.length, timeoutMs);
+                    if (n <= 0) break;
+                    out.write(extraBuf, 0, n);
+                    lastRead = n;
+                    if (out.size() > 24 * 1024 * 1024) break;
+                }
+            }
+            cr.body = out.toByteArray();
+            // Parse params from response (first 12 bytes of first packet)
+            if (type == PTP_CONTAINER_TYPE_RESPONSE && read >= 12) {
+                int paramCount = (Math.min((int) totalLenUnsigned, read) - 12) / 4;
+                if (paramCount < 0) paramCount = 0;
+                if (paramCount > 5) paramCount = 5;
+                cr.params = new int[paramCount];
+                ByteBuffer bb = ByteBuffer.wrap(firstBuf, 0, read).order(ByteOrder.LITTLE_ENDIAN);
+                bb.getInt(); bb.getShort(); bb.getShort(); bb.getInt(); // skip header
+                for (int i = 0; i < paramCount; i++) cr.params[i] = bb.getInt();
+            }
+            Log.d(TAG, "PTP container: type=" + type + " code=0x" + Integer.toHexString(code)
+                + " len=" + totalLenUnsigned + " body=" + cr.body.length);
+            return cr;
+        } catch (Exception e) {
+            Log.w(TAG, "readContainer error: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * v4.9.0: sendCommandWithData — ported from AlphaBooth (command + data OUT phase).
+     * Used by sendControlCommand for OP_SONY_CONTROL_DEVICE property writes.
+     * Sends command container, then data container, then reads response.
+     */
+    private PtpResponse sendCommandWithData(int opCode, int[] params, byte[] dataPayload) {
+        PtpResponse result = new PtpResponse();
+        if (connection == null || endpointOut == null || endpointIn == null) {
+            result.code = -1; return result;
+        }
+        int tid = sessionTransactionId;
+        sessionTransactionId = tid + 1;
+        // Command container
+        int cmdSize = 12 + (params == null ? 0 : params.length * 4);
+        ByteBuffer cmd = ByteBuffer.allocate(cmdSize).order(ByteOrder.LITTLE_ENDIAN);
+        cmd.putInt(cmdSize);
+        cmd.putShort((short) PTP_CONTAINER_TYPE_COMMAND);
+        cmd.putShort((short) opCode);
+        cmd.putInt(tid);
+        if (params != null) for (int p : params) cmd.putInt(p);
+        byte[] cmdPayload = cmd.array();
+        int written1 = connection.bulkTransfer(endpointOut, cmdPayload, cmdPayload.length, 2500);
+        if (written1 != cmdPayload.length) {
+            result.code = -3;
+            diag("sendWithData cmd incomplete: " + written1 + "/" + cmdPayload.length);
+            return result;
+        }
+        // Data container
+        int dataSize = 12 + dataPayload.length;
+        ByteBuffer data = ByteBuffer.allocate(dataSize).order(ByteOrder.LITTLE_ENDIAN);
+        data.putInt(dataSize);
+        data.putShort((short) PTP_CONTAINER_TYPE_DATA);
+        data.putShort((short) opCode);
+        data.putInt(tid);
+        data.put(dataPayload);
+        byte[] dataPayloadBuf = data.array();
+        int written2 = connection.bulkTransfer(endpointOut, dataPayloadBuf, dataPayloadBuf.length, 2500);
+        if (written2 != dataPayloadBuf.length) {
+            result.code = -3;
+            diag("sendWithData payload incomplete: " + written2 + "/" + dataPayloadBuf.length);
+            return result;
+        }
+        // Read response
+        PtpResponse resp = sendCommandAndReceiveReadResponseOnly(2500);
+        return resp;
+    }
+
+    /** v4.9.0: read just the response container (skip data). Helper for sendCommandWithData. */
+    private PtpResponse sendCommandAndReceiveReadResponseOnly(int timeoutMs) {
+        PtpResponse result = new PtpResponse();
+        for (int round = 0; round < 3; round++) {
+            ContainerRead cr = readContainer(timeoutMs);
+            if (cr == null) { result.code = -2; return result; }
+            if (cr.type == PTP_CONTAINER_TYPE_RESPONSE) {
+                result.code = cr.code;
+                result.params = cr.params;
+                return result;
+            }
+            // skip DATA containers
+        }
+        result.code = -4;
+        return result;
     }
 
     /**
@@ -946,39 +1449,45 @@ public class PTPCameraNativePlugin extends Plugin {
     private String lastPtpResponseName = "";
 
     private boolean ptpOpenSession() {
-        // v4.8.3: Reset transaction id to 0 — PTP spec requires OpenSession to use TID=0.
-        // v4.8.4: CRITICAL — reset TID INSIDE the loop, not just at the start.
-        //         Sony strictly requires TID=0 for OpenSession. Previous code only reset
-        //         TID once at start, so retry attempts 2-5 used TID=1,2,3,4 → all failed.
-        //         Now EVERY attempt uses TID=0.
+        // v4.9.0: AlphaBooth pattern — OpenSession uses explicitTxId=0:
+        //   sendCommandAndReceive(4098, {1}, 3000, explicitTxId=0)
+        //   After success: transactionId = 1
+        // Retry up to 4 attempts (AlphaBooth uses 4), with drain+halt-clear on retry.
         lastPtpResponseCode = 0;
         lastPtpResponseName = "";
-        for (int attempt = 0; attempt < 5; attempt++) {
-            // v4.8.4: Reset TID to 0 BEFORE each attempt — every OpenSession must use TID=0.
-            sessionTransactionId = 0;
-            PtpResponse r = sendOperationWithDataPhase(PTP_OC_OpenSession, new int[]{ 1 }, PHASE_NONE);
+        for (int attempt = 0; attempt < 4; attempt++) {
+            // v4.9.0: Reset TID — every OpenSession must use TID=0 (explicit)
+            PtpResponse r = sendCommandAndReceive(PTP_OC_OpenSession, new int[]{1}, 3000, Integer.valueOf(0));
             lastPtpResponseCode = r.code;
             lastPtpResponseName = ptpResponseCodeName(r.code);
+            diag("OpenSession #" + (attempt + 1) + ": 0x" + Integer.toHexString(r.code));
             if (r.code == PTP_RC_OK) {
                 sessionOpen = true;
                 liveViewEnabled = false;
-                Log.i(TAG, "PTP OpenSession succeeded on attempt " + (attempt + 1));
+                sessionTransactionId = 1;  // AlphaBooth: reset to 1 after OpenSession
                 return true;
             }
-            Log.w(TAG, "PTP OpenSession attempt " + (attempt + 1) + " failed: "
-                + lastPtpResponseName + " (0x" + Integer.toHexString(r.code) + ")");
             if (r.code == 0x201E) {  // SessionAlreadyOpen
-                // Send CloseSession then retry — session might be left over from previous app
-                sendOperationWithDataPhase(PTP_OC_CloseSession, new int[0], PHASE_NONE);
+                diag("Sesi sebelumnya masih terbuka (0x201E). Mencoba tutup & buka ulang...");
+                try {
+                    sendCommandAndReceive(PTP_OC_CloseSession, new int[0], 400, null);
+                } catch (Exception ignored) {}
                 sessionOpen = false;
-                // TID will be reset to 0 at top of next loop iteration
+                // Retry recovery: clearEndpointHalt + drainStaleBulkIn (AlphaBooth pattern)
+                try { Thread.sleep(300); } catch (InterruptedException ignored) {}
+                clearEndpointHalt(endpointOut);
+                clearEndpointHalt(endpointIn);
+                try { Thread.sleep(200); } catch (InterruptedException ignored) {}
+                drainStaleBulkIn();
             } else if (r.code == 0x2019) {  // DeviceBusy
-                // Sony needs longer wait when PC Remote subsystem is initializing
-                try { Thread.sleep(2000); } catch (InterruptedException ignored) {}
+                try { Thread.sleep(1500); } catch (InterruptedException ignored) {}
                 continue;
+            } else {
+                // Generic retry recovery (AlphaBooth does clearHalt+drain on retry)
+                try { Thread.sleep(500); } catch (InterruptedException ignored) {}
+                clearEndpointHalt(endpointIn);
+                drainStaleBulkIn();
             }
-            // v4.8.4: retry delay 1500ms (was 1000ms — Sony needs more time)
-            try { Thread.sleep(1500); } catch (InterruptedException ignored) {}
         }
         return false;
     }
@@ -1127,45 +1636,63 @@ public class PTPCameraNativePlugin extends Plugin {
     }
 
     private UsbInterface findPTPInterface(UsbDevice device) {
-        // v4.8.3: Prefer interface with all 3 endpoint types (bulk IN + bulk OUT + interrupt IN).
-        // Sony A7 IV in PC Remote mode exposes multiple class-6 interfaces — the FIRST one
-        // might be a stub, the actual PC Remote control interface has all 3 endpoints.
-        UsbInterface fallback = null;
+        // v4.9.0: AlphaBooth 3-tier interface selection (findPreferredPtpInterface):
+        //   Tier 1: class=6 + subclass=1 + protocol=1 + hasBulkPair
+        //   Tier 2: class=6 + hasBulkPair
+        //   Tier 3: class=255 (vendor-specific) + vendorId==Sony + hasBulkPair
         int n = device.getInterfaceCount();
+        // Tier 1: full PTP still-image interface
         for (int i = 0; i < n; i++) {
             UsbInterface iface = device.getInterface(i);
-            if (iface.getInterfaceClass() != USB_CLASS_PTP) continue;
-            // Count endpoint types on this interface
-            int bulkIn = 0, bulkOut = 0, intIn = 0;
-            int epCount = iface.getEndpointCount();
-            for (int j = 0; j < epCount; j++) {
-                UsbEndpoint ep = iface.getEndpoint(j);
-                int type = ep.getType();
-                int dir = ep.getDirection();
-                if (type == UsbConstants.USB_ENDPOINT_XFER_BULK && dir == UsbConstants.USB_DIR_IN) bulkIn++;
-                else if (type == UsbConstants.USB_ENDPOINT_XFER_BULK && dir == UsbConstants.USB_DIR_OUT) bulkOut++;
-                else if (type == UsbConstants.USB_ENDPOINT_XFER_INT && dir == UsbConstants.USB_DIR_IN) intIn++;
-            }
-            // Preferred: has all 3 endpoint types (full PTP control interface)
-            if (bulkIn >= 1 && bulkOut >= 1 && intIn >= 1) {
-                Log.i(TAG, "PTP interface #" + i + " selected (full: bulkIn=" + bulkIn
-                    + " bulkOut=" + bulkOut + " intIn=" + intIn + ")");
+            if (iface.getInterfaceClass() == 6
+                && iface.getInterfaceSubclass() == 1
+                && iface.getInterfaceProtocol() == 1
+                && hasBulkPair(iface)) {
+                diag("PTP interface tier1 #" + i + " (6/1/1 + bulk pair)");
                 return iface;
             }
-            // Track first PTP interface as fallback (must have at least bulk IN + bulk OUT)
-            if (fallback == null && bulkIn >= 1 && bulkOut >= 1) {
-                fallback = iface;
-                Log.i(TAG, "PTP interface #" + i + " as fallback (bulkIn=" + bulkIn
-                    + " bulkOut=" + bulkOut + " intIn=" + intIn + ")");
-            }
         }
-        if (fallback != null) return fallback;
-        // Last resort: return first PTP interface (even if endpoints incomplete)
+        // Tier 2: class 6 with bulk pair
         for (int i = 0; i < n; i++) {
             UsbInterface iface = device.getInterface(i);
-            if (iface.getInterfaceClass() == USB_CLASS_PTP) return iface;
+            if (iface.getInterfaceClass() == 6 && hasBulkPair(iface)) {
+                diag("PTP interface tier2 #" + i + " (class 6 + bulk pair)");
+                return iface;
+            }
+        }
+        // Tier 3: vendor-specific class 255 for Sony
+        if (device.getVendorId() == VENDOR_SONY) {
+            for (int i = 0; i < n; i++) {
+                UsbInterface iface = device.getInterface(i);
+                if (iface.getInterfaceClass() == 255 && hasBulkPair(iface)) {
+                    diag("PTP interface tier3 #" + i + " (vendor 255 Sony + bulk pair)");
+                    return iface;
+                }
+            }
+        }
+        // Fallback: old logic — any class-6 with bulk endpoints
+        for (int i = 0; i < n; i++) {
+            UsbInterface iface = device.getInterface(i);
+            if (iface.getInterfaceClass() == 6 && iface.getEndpointCount() > 0) {
+                diag("PTP interface fallback #" + i);
+                return iface;
+            }
         }
         return null;
+    }
+
+    /** AlphaBooth: hasBulkPair — interface has both bulk IN and bulk OUT endpoints. */
+    private boolean hasBulkPair(UsbInterface intf) {
+        boolean hasIn = false, hasOut = false;
+        int endpointCount = intf.getEndpointCount();
+        for (int i = 0; i < endpointCount; i++) {
+            UsbEndpoint ep = intf.getEndpoint(i);
+            if (ep.getType() == UsbConstants.USB_ENDPOINT_XFER_BULK) {
+                if (ep.getDirection() == UsbConstants.USB_DIR_IN) hasIn = true;
+                if (ep.getDirection() == UsbConstants.USB_DIR_OUT) hasOut = true;
+            }
+        }
+        return hasIn && hasOut;
     }
 
     private String buildDeviceId(UsbDevice device) {

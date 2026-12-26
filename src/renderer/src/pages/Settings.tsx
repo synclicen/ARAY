@@ -251,7 +251,7 @@ export function SettingsPage() {
             >
               <option value="builtin">Built-in camera (webcam / front / back)</option>
               <option value="uvc_capture_card">USB Capture Card (DSLR via HDMI→USB)</option>
-              <option value="ptp_dslr">Direct USB DSLR (USB cable — no capture card)</option>
+              <option value="ptp_dslr">Direct USB DSLR — Sony Alpha (USB PC Remote)</option>
             </select>
           </SettingRow>
 
@@ -298,6 +298,7 @@ export function SettingsPage() {
                           try {
                             const openResult = await cap.Plugins.PTPCameraNative.openCamera({ deviceId: targetId })
                             testResult = `\n\nOpenCamera: SUCCESS\nDevice: ${openResult?.device || targetId}`
+                            testResult += `\nSony SDIO active: ${openResult?.sony_sdio_active ?? 'unknown'}`
                             // Try live view
                             try {
                               const lv = await cap.Plugins.PTPCameraNative.getLiveViewFrame({})
