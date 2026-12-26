@@ -21,7 +21,7 @@ def fetch_jobs(run_id):
             return json.loads(resp.read().decode()).get("jobs", [])
     except Exception:
         return []
-print("Polling for android-v1.0.138...\n")
+print("Polling for android-v1.0.139...\n")
 start = time.time()
 last_print = 0
 while True:
@@ -29,9 +29,9 @@ while True:
     elapsed = int(now - start)
     if elapsed - last_print >= 15:
         runs = fetch_runs()
-        target_runs = [r for r in runs if r.get("head_branch") == "android-v1.0.138"]
+        target_runs = [r for r in runs if r.get("head_branch") == "android-v1.0.139"]
         if not target_runs:
-            print(f"t={elapsed}s: no android-v1.0.138 run found yet.")
+            print(f"t={elapsed}s: no android-v1.0.139 run found yet.")
             for r in runs[:3]:
                 print(f"  {r['id']} | {r['head_branch']} | {r['status']}/{r['conclusion']}")
         else:
