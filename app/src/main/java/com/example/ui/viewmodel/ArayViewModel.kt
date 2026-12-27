@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
+import com.example.camera.PtpCameraBrand
 import com.example.camera.SonyConnectionState
 import com.example.data.db.CustomTemplateEntity
 import com.example.data.db.EventEntity
@@ -17,21 +18,34 @@ import com.example.data.model.LicenseStatus
 import com.example.data.model.StorageInfo
 import com.example.data.model.SyncQueueSummary
 import com.example.data.model.UsbCameraInfo
+import com.example.data.model.extractQueueNumber
+import com.example.data.model.formatQueueNumber
 import com.example.domain.ArayTemplates
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Instant
 import java.util.UUID
+
+data class BoothCaptureResult(
+    val media: MediaEntity,
+    val bitmap: Bitmap? = null,
+    val queueNumber: String,
+    val fileName: String,
+    val isVideo: Boolean = false
+)
 
 class ArayViewModel(private val container: AppContainer) : ViewModel() {
 
@@ -41,9 +55,23 @@ class ArayViewModel(private val container: AppContainer) : ViewModel() {
     val storageManager = container.storageManager
     val licenseManager = container.licenseManager
     val sonyPtpController = container.sonyPtpController
+    val universalDslrPtpController = container.universalDslrPtpController
     val sonyWifiClient = container.sonyWifiClient
 
-    val sonyConnectedCamera: StateFlow<UsbCameraInfo?> = sonyPtpController.connectedCamera
+    private val activeUsbTransport = MutableStateFlow("sony") // "sony" | "universal"
+
+    val sonyConnectedCamera: StateFlow<UsbCameraInfo?> = combine(
+        activeUsbTransport,
+        sonyPtpController.connectedCamera,
+        universalDslrPtpController.connectedCamera
+    ) { transport, sonyCam, uniCam ->
+        if (transport == "universal") uniCam else sonyCam
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val sonyPhysicalShutterEvents: SharedFlow<Unit> = merge(
+        sonyPtpController.physicalShutterEvents,
+        universalDslrPtpController.physicalShutterEvents
+    ).shareIn(viewModelScope, SharingStarted.WhileSubscribed(5000))
 
     private val _licenseStatus = MutableStateFlow(LicenseStatus())
     val licenseStatus: StateFlow<LicenseStatus> = _licenseStatus.asStateFlow()
@@ -74,34 +102,46 @@ class ArayViewModel(private val container: AppContainer) : ViewModel() {
 
     val sonyConnectionState: StateFlow<SonyConnectionState> = combine(
         settings,
+        activeUsbTransport,
         sonyPtpController.connectionState,
+        universalDslrPtpController.connectionState,
         sonyWifiClient.connectionState
-    ) { s, usbState, wifiState ->
+    ) { s, transport, sonyState, uniState, wifiState ->
         when (s?.cameraSource) {
             "sony_wifi" -> wifiState
-            else -> usbState
+            "canon_ptp", "nikon_ptp", "generic_ptp" -> uniState
+            "ptp_dslr" -> if (transport == "universal") uniState else sonyState
+            else -> sonyState
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SonyConnectionState.Disconnected)
 
     val sonyLiveViewFrame: StateFlow<Bitmap?> = combine(
         settings,
+        activeUsbTransport,
         sonyPtpController.liveViewFrame,
+        universalDslrPtpController.liveViewFrame,
         sonyWifiClient.liveViewFrame
-    ) { s, usbFrame, wifiFrame ->
+    ) { s, transport, sonyFrame, uniFrame, wifiFrame ->
         when (s?.cameraSource) {
             "sony_wifi" -> wifiFrame
-            else -> usbFrame
+            "canon_ptp", "nikon_ptp", "generic_ptp" -> uniFrame
+            "ptp_dslr" -> if (transport == "universal") uniFrame else sonyFrame
+            else -> sonyFrame
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val sonyDiagnosticLogs: StateFlow<List<String>> = combine(
         settings,
+        activeUsbTransport,
         sonyPtpController.diagnosticLogs,
+        universalDslrPtpController.diagnosticLogs,
         sonyWifiClient.diagnosticLogs
-    ) { s, usbLogs, wifiLogs ->
+    ) { s, transport, sonyLogs, uniLogs, wifiLogs ->
         when (s?.cameraSource) {
             "sony_wifi" -> wifiLogs
-            else -> usbLogs
+            "canon_ptp", "nikon_ptp", "generic_ptp" -> uniLogs
+            "ptp_dslr" -> if (transport == "universal") uniLogs else sonyLogs
+            else -> sonyLogs
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -240,16 +280,54 @@ class ArayViewModel(private val container: AppContainer) : ViewModel() {
         _usbCameras.value = storageManager.scanUsbCameras()
     }
 
+    private fun preferredBrandForSource(source: String?): PtpCameraBrand? = when (source) {
+        "canon_ptp" -> PtpCameraBrand.CANON
+        "nikon_ptp" -> PtpCameraBrand.NIKON
+        "generic_ptp" -> PtpCameraBrand.GENERIC
+        else -> null
+    }
+
+    private fun isUniversalPtpActive(source: String?): Boolean = when (source) {
+        "canon_ptp", "nikon_ptp", "generic_ptp" -> true
+        "ptp_dslr" -> activeUsbTransport.value == "universal"
+        else -> false
+    }
+
     fun connectSonyCamera(preferredDeviceId: String? = null) {
         viewModelScope.launch { sonyWifiClient.disconnect() }
         refreshUsbCameras()
+        val source = settings.value?.cameraSource
         val id = preferredDeviceId ?: settings.value?.cameraDeviceId
-        sonyPtpController.connectPreferredOrFirst(id)
+        val explicitBrand = preferredBrandForSource(source)
+
+        if (explicitBrand != null) {
+            activeUsbTransport.value = "universal"
+            viewModelScope.launch { sonyPtpController.disconnect() }
+            universalDslrPtpController.connect(id, explicitBrand)
+            return
+        }
+
+        // Auto-detect by USB vendor ID when cameraSource == "ptp_dslr"
+        val cams = _usbCameras.value
+        val selectedCam = id?.let { devId -> cams.firstOrNull { it.id == devId && it.isPtp } }
+            ?: cams.firstOrNull { it.isPtp && it.vendorId == 0x054C }
+            ?: cams.firstOrNull { it.isPtp }
+
+        if (selectedCam != null && selectedCam.vendorId != 0x054C) {
+            activeUsbTransport.value = "universal"
+            viewModelScope.launch { sonyPtpController.disconnect() }
+            universalDslrPtpController.connect(selectedCam.id, PtpCameraBrand.fromVendorId(selectedCam.vendorId))
+        } else {
+            activeUsbTransport.value = "sony"
+            viewModelScope.launch { universalDslrPtpController.disconnect() }
+            sonyPtpController.connectPreferredOrFirst(id)
+        }
     }
 
     fun connectSonyWifi(host: String? = null, port: Int? = null) {
         viewModelScope.launch {
             sonyPtpController.disconnect()
+            universalDslrPtpController.disconnect()
             val s = settingsRepo.current()
             val targetHost = host?.trim()?.ifEmpty { "192.168.122.1" } ?: s.sonyWifiHost
             val targetPort = port?.coerceIn(1, 65535) ?: s.sonyWifiPort
@@ -263,6 +341,7 @@ class ArayViewModel(private val container: AppContainer) : ViewModel() {
     fun disconnectSonyCamera() {
         viewModelScope.launch {
             sonyPtpController.disconnect()
+            universalDslrPtpController.disconnect()
             sonyWifiClient.disconnect()
         }
     }
@@ -270,26 +349,40 @@ class ArayViewModel(private val container: AppContainer) : ViewModel() {
     fun restartSonyLiveView() {
         viewModelScope.launch {
             val s = settingsRepo.current()
-            if (s.cameraSource == "sony_wifi") {
-                sonyWifiClient.connect(s.sonyWifiHost, s.sonyWifiPort)
-            } else {
-                sonyPtpController.restartLiveView()
+            when {
+                s.cameraSource == "sony_wifi" -> sonyWifiClient.connect(s.sonyWifiHost, s.sonyWifiPort)
+                isUniversalPtpActive(s.cameraSource) -> universalDslrPtpController.restartLiveView()
+                else -> sonyPtpController.restartLiveView()
             }
         }
     }
 
     suspend fun captureSonyPhoto(): Bitmap? {
-        return if (settingsRepo.current().cameraSource == "sony_wifi") {
-            sonyWifiClient.capturePhoto()
+        val source = settingsRepo.current().cameraSource
+        return when {
+            source == "sony_wifi" -> sonyWifiClient.capturePhoto()
+            isUniversalPtpActive(source) -> universalDslrPtpController.capturePhoto()
+            else -> sonyPtpController.capturePhoto()
+        }
+    }
+
+    suspend fun downloadSonyPhysicalPhoto(): Bitmap? {
+        val source = settingsRepo.current().cameraSource
+        return if (isUniversalPtpActive(source)) {
+            universalDslrPtpController.downloadPendingPhysicalPhoto()
         } else {
-            sonyPtpController.capturePhoto()
+            sonyPtpController.downloadPendingPhysicalPhoto()
         }
     }
 
     fun onUsbDeviceAttached() {
         refreshUsbCameras()
-        if (settings.value?.cameraSource == "ptp_dslr" && !sonyPtpController.isConnected()) {
-            sonyPtpController.connectPreferredOrFirst(settings.value?.cameraDeviceId)
+        val source = settings.value?.cameraSource
+        if (source in setOf("ptp_dslr", "canon_ptp", "nikon_ptp", "generic_ptp") &&
+            !sonyPtpController.isConnected() &&
+            !universalDslrPtpController.isConnected()
+        ) {
+            connectSonyCamera(settings.value?.cameraDeviceId)
         }
     }
 
@@ -369,33 +462,56 @@ class ArayViewModel(private val container: AppContainer) : ViewModel() {
         return createEvent("ARAY Booth Session", null, null, null, null)
     }
 
+    private suspend fun nextQueueNumber(eventId: String, eventDir: File): String {
+        val dbCount = mediaRepo.countSessionsByEvent(eventId)
+        val folders = listOf(
+            File(eventDir, "Photos/Prints"),
+            File(eventDir, "Videos/Original")
+        )
+        val maxOnDisk = folders.flatMap { dir ->
+            dir.listFiles()?.mapNotNull { file ->
+                extractQueueNumber(file.name)?.toIntOrNull()
+            }.orEmpty()
+        }.maxOrNull() ?: 0
+        return formatQueueNumber(maxOf(dbCount, maxOnDisk) + 1)
+    }
+
     suspend fun saveBoothComposite(
         shots: List<Bitmap>,
         templateId: String,
         aspectRatio: String,
         fitMode: String,
-        jpegQuality: Int
-    ): Pair<MediaEntity, Bitmap> = withContext(Dispatchers.IO) {
+        jpegQuality: Int,
+        existingResult: BoothCaptureResult? = null
+    ): BoothCaptureResult = withContext(Dispatchers.IO) {
         val event = ensureEventForBooth()
         val s = settingsRepo.current()
         val eventDir = storageManager.ensureEventFolders(s.storagePath, event.code)
-        val session = mediaRepo.createSession(event.id, "photo", shots.size)
+        val isRetakeUpdate = existingResult != null && !existingResult.isVideo
+        val queueStr = if (isRetakeUpdate) existingResult!!.queueNumber else nextQueueNumber(event.id, eventDir)
+        val sessionId = if (isRetakeUpdate) {
+            existingResult!!.media.sessionId
+        } else {
+            mediaRepo.createSession(event.id, "photo", shots.size).id
+        }
         val ts = System.currentTimeMillis()
 
-        // Save individual raw shots (local-first pipeline)
-        shots.forEachIndexed { idx, bmp ->
-            val rawFile = File(eventDir, "Photos/Original/shot_${ts}_${idx + 1}.jpg")
-            val rawThumb = File(eventDir, "Photos/Thumbnails/shot_${ts}_${idx + 1}_thumb.jpg")
-            val (savedPath, checksum) = storageManager.saveBitmapWithThumbnail(bmp, rawFile, rawThumb, jpegQuality)
-            mediaRepo.recordMedia(
-                eventId = event.id,
-                sessionId = session.id,
-                type = "photo",
-                originalPath = savedPath,
-                thumbnailPath = rawThumb.absolutePath,
-                checksum = checksum,
-                initialSyncStatus = if (s.googleDriveConnected && s.autoBackup) "PENDING" else "LOCAL_ONLY"
-            )
+        // Save individual raw shots (local-first pipeline) on initial capture
+        if (!isRetakeUpdate) {
+            shots.forEachIndexed { idx, bmp ->
+                val rawFile = File(eventDir, "Photos/Original/${event.code}_Q${queueStr}_shot${idx + 1}_${ts}.jpg")
+                val rawThumb = File(eventDir, "Photos/Thumbnails/${event.code}_Q${queueStr}_shot${idx + 1}_${ts}_thumb.jpg")
+                val (savedPath, checksum) = storageManager.saveBitmapWithThumbnail(bmp, rawFile, rawThumb, jpegQuality)
+                mediaRepo.recordMedia(
+                    eventId = event.id,
+                    sessionId = sessionId,
+                    type = "photo",
+                    originalPath = savedPath,
+                    thumbnailPath = rawThumb.absolutePath,
+                    checksum = checksum,
+                    initialSyncStatus = if (s.googleDriveConnected && s.autoBackup) "PENDING" else "LOCAL_ONLY"
+                )
+            }
         }
 
         // Composite template
@@ -408,37 +524,54 @@ class ArayViewModel(private val container: AppContainer) : ViewModel() {
             ArayTemplates.compositeBuiltIn(builtIn, shots, aspectRatio, fitMode)
         }
 
-        val compFile = File(eventDir, "Photos/Prints/${event.code}_${ts}_composite.jpg")
-        val compThumb = File(eventDir, "Photos/Thumbnails/${event.code}_${ts}_composite_thumb.jpg")
+        val compFileName = "${event.code}_Q${queueStr}_composite.jpg"
+        val compFile = File(eventDir, "Photos/Prints/$compFileName")
+        val compThumb = File(eventDir, "Photos/Thumbnails/${event.code}_Q${queueStr}_composite_thumb.jpg")
         val (compPath, compChecksum) = storageManager.saveBitmapWithThumbnail(compositeBmp, compFile, compThumb, jpegQuality)
 
         val compMedia = mediaRepo.recordMedia(
             eventId = event.id,
-            sessionId = session.id,
+            sessionId = sessionId,
             type = "photo",
             originalPath = compPath,
             thumbnailPath = compThumb.absolutePath,
             checksum = compChecksum,
-            initialSyncStatus = if (s.googleDriveConnected && s.autoBackup) "PENDING" else "LOCAL_ONLY"
+            initialSyncStatus = if (s.googleDriveConnected && s.autoBackup) "PENDING" else "LOCAL_ONLY",
+            existingId = if (isRetakeUpdate) existingResult?.media?.id else null
         )
 
         if (s.googleDriveConnected && s.autoBackup && !_syncPaused.value) {
             viewModelScope.launch { mediaRepo.syncPending(s) }
         }
         refreshStorageInfo()
-        compMedia to compositeBmp
+        BoothCaptureResult(
+            media = compMedia,
+            bitmap = compositeBmp,
+            queueNumber = queueStr,
+            fileName = compFileName,
+            isVideo = false
+        )
     }
 
-    suspend fun saveRecordedVideo(videoFile: File): MediaEntity = withContext(Dispatchers.IO) {
+    suspend fun saveRecordedVideo(videoFile: File): BoothCaptureResult = withContext(Dispatchers.IO) {
         val event = ensureEventForBooth()
         val s = settingsRepo.current()
+        val eventDir = storageManager.ensureEventFolders(s.storagePath, event.code)
+        val queueStr = nextQueueNumber(event.id, eventDir)
         val session = mediaRepo.createSession(event.id, "video", 1)
-        val checksum = storageManager.computeSha256(videoFile)
+        val finalName = "${event.code}_Q${queueStr}_video.mp4"
+        val targetFile = File(eventDir, "Videos/Original/$finalName")
+        val finalFile = if (videoFile.absolutePath != targetFile.absolutePath && videoFile.renameTo(targetFile)) {
+            targetFile
+        } else {
+            videoFile
+        }
+        val checksum = storageManager.computeSha256(finalFile)
         val entity = mediaRepo.recordMedia(
             eventId = event.id,
             sessionId = session.id,
             type = "video",
-            originalPath = videoFile.absolutePath,
+            originalPath = finalFile.absolutePath,
             thumbnailPath = null,
             checksum = checksum,
             initialSyncStatus = if (s.googleDriveConnected && s.autoBackup) "PENDING" else "LOCAL_ONLY"
@@ -447,7 +580,13 @@ class ArayViewModel(private val container: AppContainer) : ViewModel() {
             viewModelScope.launch { mediaRepo.syncPending(s) }
         }
         refreshStorageInfo()
-        entity
+        BoothCaptureResult(
+            media = entity,
+            bitmap = null,
+            queueNumber = queueStr,
+            fileName = finalFile.name,
+            isVideo = true
+        )
     }
 
     fun saveCustomTemplate(name: String, layoutId: String, sourceUri: Uri, onDone: (Boolean, String?) -> Unit) {

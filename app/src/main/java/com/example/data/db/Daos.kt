@@ -38,6 +38,9 @@ interface SessionDao {
 
     @Query("SELECT * FROM sessions WHERE event_id = :eventId ORDER BY created_at DESC")
     fun observeByEvent(eventId: String): Flow<List<SessionEntity>>
+
+    @Query("SELECT COUNT(*) FROM sessions WHERE event_id = :eventId")
+    suspend fun countByEvent(eventId: String): Int
 }
 
 @Dao

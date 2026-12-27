@@ -3,6 +3,7 @@ package com.example
 import android.app.Application
 import com.example.camera.SonyUsbPtpController
 import com.example.camera.SonyWifiCameraClient
+import com.example.camera.UniversalDslrUsbPtpController
 import com.example.data.db.ArayDatabase
 import com.example.data.license.LicenseManager
 import com.example.data.repository.EventRepository
@@ -16,6 +17,7 @@ class AppContainer(application: Application) {
     val licenseManager: LicenseManager = LicenseManager(application)
     val settingsRepository: SettingsRepository = SettingsRepository(application)
     val sonyPtpController: SonyUsbPtpController = SonyUsbPtpController(application)
+    val universalDslrPtpController: UniversalDslrUsbPtpController = UniversalDslrUsbPtpController(application)
     val sonyWifiClient: SonyWifiCameraClient = SonyWifiCameraClient()
     val eventRepository: EventRepository = EventRepository(database.eventDao(), storageManager)
     val mediaRepository: MediaRepository = MediaRepository(

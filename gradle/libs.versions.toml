@@ -16,6 +16,7 @@ zxing = "3.5.3"
 coroutines = "1.10.2"
 exifinterface = "1.4.1"
 documentfile = "1.1.0"
+mediapipeTasksVision = "0.10.29"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -53,6 +54,7 @@ androidx-documentfile = { group = "androidx.documentfile", name = "documentfile"
 
 coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coil" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
+mediapipe-tasks-vision = { group = "com.google.mediapipe", name = "tasks-vision", version.ref = "mediapipeTasksVision" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

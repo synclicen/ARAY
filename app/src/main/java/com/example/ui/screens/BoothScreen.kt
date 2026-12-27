@@ -7,10 +7,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.os.Build
+import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
@@ -57,9 +59,11 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ConfirmationNumber
 import androidx.compose.material.icons.filled.DashboardCustomize
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
@@ -72,23 +76,27 @@ import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ColorMatrixColorFilter
@@ -100,6 +108,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -107,6 +116,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.camera.PalmPhase
+import com.example.camera.PalmTriggerDetector
 import com.example.camera.SonyConnectionState
 import com.example.data.db.MediaEntity
 import com.example.data.model.AraySettings
@@ -136,8 +147,11 @@ import com.example.ui.theme.SurfaceBase
 import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.SurfaceRaised
 import com.example.ui.viewmodel.ArayViewModel
+import com.example.ui.viewmodel.BoothCaptureResult
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -163,7 +177,15 @@ fun BoothScreen(
     }
     var mode by remember(settings.boothMode) { mutableStateOf(initialMode) }
     val isSonyWifi = settings.cameraSource == "sony_wifi"
-    val isSonyMode = (settings.cameraSource == "ptp_dslr" || isSonyWifi) && mode == "photo"
+    val isUsbPtpSource = settings.cameraSource in setOf("ptp_dslr", "canon_ptp", "nikon_ptp", "generic_ptp")
+    val isSonyMode = (isUsbPtpSource || isSonyWifi) && mode == "photo"
+    val ptpBrandLabel = when (settings.cameraSource) {
+        "canon_ptp" -> "Canon EOS"
+        "nikon_ptp" -> "Nikon"
+        "generic_ptp" -> "DSLR PTP"
+        "sony_wifi" -> "Sony WiFi"
+        else -> "Sony PTP"
+    }
     var isFrontCamera by remember(settings.cameraFacing) { mutableStateOf(settings.cameraFacing == "user") }
     var mirrorPreview by remember(settings.cameraMirror) { mutableStateOf(settings.cameraMirror) }
     var selectedFilterId by remember(mode, settings.cameraEffect, settings.cameraEffectVideo) {
@@ -217,15 +239,26 @@ fun BoothScreen(
     var isSaving by remember { mutableStateOf(false) }
 
     val capturedShots = remember { mutableStateListOf<Bitmap>() }
-    var compositeResult by remember { mutableStateOf<Pair<MediaEntity, Bitmap>?>(null) }
+    var compositeResult by remember { mutableStateOf<BoothCaptureResult?>(null) }
     var showQrDialog by remember { mutableStateOf(false) }
     var savedVideoMedia by remember { mutableStateOf<MediaEntity?>(null) }
+    var retakingShotIndex by remember { mutableStateOf<Int?>(null) }
 
     var isRecording by remember { mutableStateOf(false) }
     var recordingSecondsLeft by remember { mutableIntStateOf(0) }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
 
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
+    val palmExecutor = remember { Executors.newSingleThreadExecutor() }
+    val palmTriggerHandler = remember { mutableStateOf<() -> Unit>({}) }
+    val palmDetector = remember {
+        PalmTriggerDetector(context) {
+            ContextCompat.getMainExecutor(context).execute {
+                palmTriggerHandler.value()
+            }
+        }
+    }
+    val palmState by palmDetector.state.collectAsStateWithLifecycle()
     val previewView = remember {
         PreviewView(context).apply {
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
@@ -271,10 +304,31 @@ fun BoothScreen(
         }
     }
 
+    val canDetectPalm = settings.palmTrigger &&
+        !isCapturingSequence &&
+        !isSaving &&
+        !isRecording &&
+        compositeResult == null
+
     DisposableEffect(Unit) {
         onDispose {
             activeRecording?.stop()
+            palmDetector.release()
+            palmExecutor.shutdown()
             cameraExecutor.shutdown()
+        }
+    }
+
+    LaunchedEffect(canDetectPalm, settings.palmTriggerSensitivity) {
+        palmDetector.updateConfig(canDetectPalm, settings.palmTriggerSensitivity)
+    }
+
+    // Feed Sony A7 USB PTP / Wi-Fi Live View frames into MediaPipe HandLandmarker
+    LaunchedEffect(isSonyMode, canDetectPalm, sonyLiveFrame) {
+        val frame = sonyLiveFrame ?: return@LaunchedEffect
+        if (!isSonyMode || !canDetectPalm) return@LaunchedEffect
+        withContext(Dispatchers.Default) {
+            palmDetector.analyzeBitmap(frame)
         }
     }
 
@@ -288,8 +342,8 @@ fun BoothScreen(
         }
     }
 
-    // Bind CameraX (for built-in camera or video recording)
-    LaunchedEffect(hasCameraPermission, isFrontCamera, mode, isSonyMode) {
+    // Bind CameraX (for built-in camera or video recording), with optional ImageAnalysis for Palm Trigger
+    LaunchedEffect(hasCameraPermission, isFrontCamera, mode, isSonyMode, settings.palmTrigger) {
         if (isSonyMode || !hasCameraPermission) return@LaunchedEffect
         val providerFuture = ProcessCameraProvider.getInstance(context)
         providerFuture.addListener({
@@ -308,6 +362,27 @@ fun BoothScreen(
                     CameraSelector.DEFAULT_FRONT_CAMERA
                 }
 
+                val palmAnalysis: ImageAnalysis? = if (settings.palmTrigger) {
+                    ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build()
+                        .also { analysis ->
+                            analysis.setAnalyzer(palmExecutor) { imageProxy ->
+                                try {
+                                    val rotation = imageProxy.imageInfo.rotationDegrees
+                                    val bmp = imageProxy.toBitmap()
+                                    palmDetector.analyzeBitmap(bmp, rotation)
+                                    if (!bmp.isRecycled) bmp.recycle()
+                                } catch (_: Exception) {
+                                } finally {
+                                    imageProxy.close()
+                                }
+                            }
+                        }
+                } else {
+                    null
+                }
+
                 if (mode == "video") {
                     val recorder = Recorder.Builder()
                         .setQualitySelector(QualitySelector.from(Quality.HD))
@@ -315,14 +390,34 @@ fun BoothScreen(
                     val vc = VideoCapture.withOutput(recorder)
                     videoCapture = vc
                     imageCapture = null
-                    cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, vc)
+                    if (palmAnalysis != null) {
+                        val boundWithAnalysis = runCatching {
+                            cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, vc, palmAnalysis)
+                        }.isSuccess
+                        if (!boundWithAnalysis) {
+                            cameraProvider.unbindAll()
+                            cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, vc)
+                        }
+                    } else {
+                        cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, vc)
+                    }
                 } else {
                     val ic = ImageCapture.Builder()
                         .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                         .build()
                     imageCapture = ic
                     videoCapture = null
-                    cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, ic)
+                    if (palmAnalysis != null) {
+                        val boundWithAnalysis = runCatching {
+                            cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, ic, palmAnalysis)
+                        }.isSuccess
+                        if (!boundWithAnalysis) {
+                            cameraProvider.unbindAll()
+                            cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, ic)
+                        }
+                    } else {
+                        cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, ic)
+                    }
                 }
                 cameraError = null
             }.onFailure { err ->
@@ -373,13 +468,94 @@ fun BoothScreen(
         )
     }
 
+    suspend fun finalizeCapturedShots(existingResult: BoothCaptureResult? = null) {
+        if (capturedShots.isEmpty()) return
+        val preset = QualityPreset.fromKey(settings.photoQuality)
+        isSaving = true
+        val result = viewModel.saveBoothComposite(
+            shots = capturedShots.toList(),
+            templateId = settings.selectedTemplateId,
+            aspectRatio = selectedRatio,
+            fitMode = settings.photoFitMode,
+            jpegQuality = preset.jpegQuality,
+            existingResult = existingResult
+        )
+        compositeResult = result
+        isSaving = false
+        statusBanner = null
+        if (existingResult == null && settings.autoPrint && activity != null && result.bitmap != null) {
+            viewModel.printBitmap(activity, result.bitmap, "ARAY_Q${result.queueNumber}")
+        }
+    }
+
+    fun retakeSingleShot(shotIndex: Int) {
+        val currentResult = compositeResult ?: return
+        if (isCapturingSequence || isSaving || shotIndex !in capturedShots.indices) return
+        scope.launch {
+            retakingShotIndex = shotIndex
+            compositeResult = null
+            isCapturingSequence = true
+            cameraError = null
+            statusBanner = "Mengulang foto #${shotIndex + 1} (Antrean ${currentResult.queueNumber})..."
+            if (countdownSeconds > 0) {
+                for (t in countdownSeconds downTo 1) {
+                    countdownDisplay = t
+                    delay(900)
+                }
+            }
+            countdownDisplay = 0
+            flashAlphaTarget = 0.92f
+            val bmp = if (isSonyMode) {
+                val shot = viewModel.captureSonyPhoto()
+                delay(120)
+                flashAlphaTarget = 0f
+                shot?.let { raw ->
+                    val oriented = if (mirrorPreview) {
+                        val m = Matrix().apply { postScale(-1f, 1f) }
+                        Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
+                    } else raw
+                    ArayFilters.applyToBitmap(oriented, selectedFilterId)
+                }
+            } else {
+                val deferred = kotlinx.coroutines.CompletableDeferred<Bitmap?>()
+                takeSinglePhoto { deferred.complete(it) }
+                delay(180)
+                flashAlphaTarget = 0f
+                deferred.await()
+            }
+            if (bmp != null) {
+                capturedShots[shotIndex] = bmp
+            } else {
+                cameraError = "Gagal mengambil ulang foto #${shotIndex + 1}."
+            }
+            finalizeCapturedShots(existingResult = currentResult)
+            isCapturingSequence = false
+            countdownDisplay = 0
+            retakingShotIndex = null
+        }
+    }
+
+    val latestSelectedFilterId by rememberUpdatedState(selectedFilterId)
+    val latestMirrorPreview by rememberUpdatedState(mirrorPreview)
+    val latestRequiredShots by rememberUpdatedState(requiredShots)
+    val latestCompositeResult by rememberUpdatedState(compositeResult)
+    val latestIsCapturing by rememberUpdatedState(isCapturingSequence)
+    val latestIsSaving by rememberUpdatedState(isSaving)
+    val latestMode by rememberUpdatedState(mode)
+    val latestCountdownSeconds by rememberUpdatedState(countdownSeconds)
+    val latestSkipCountdown by rememberUpdatedState(
+        (settings.hardwareShutter && settings.hardwareShutterNoCountdown) || countdownSeconds == 0
+    )
+    val latestFinalize by rememberUpdatedState<suspend () -> Unit> { finalizeCapturedShots() }
+
     fun startPhotoSequence() {
         if (isCapturingSequence || isSaving) return
         scope.launch {
             isCapturingSequence = true
             capturedShots.clear()
             compositeResult = null
-            val preset = QualityPreset.fromKey(settings.photoQuality)
+            statusBanner = null
+            cameraError = null
             for (shotIdx in 0 until requiredShots) {
                 if (countdownSeconds > 0) {
                     for (t in countdownSeconds downTo 1) {
@@ -423,19 +599,7 @@ fun BoothScreen(
                 if (shotIdx < requiredShots - 1) delay(550)
             }
             if (capturedShots.isNotEmpty()) {
-                isSaving = true
-                val result = viewModel.saveBoothComposite(
-                    shots = capturedShots.toList(),
-                    templateId = settings.selectedTemplateId,
-                    aspectRatio = selectedRatio,
-                    fitMode = settings.photoFitMode,
-                    jpegQuality = preset.jpegQuality
-                )
-                compositeResult = result
-                isSaving = false
-                if (settings.autoPrint && activity != null) {
-                    viewModel.printBitmap(activity, result.second, "ARAY_${result.first.id.take(8)}")
-                }
+                finalizeCapturedShots()
             }
             isCapturingSequence = false
             countdownDisplay = 0
@@ -468,8 +632,9 @@ fun BoothScreen(
                         if (!recordEvent.hasError()) {
                             scope.launch {
                                 val saved = viewModel.saveRecordedVideo(videoFile)
-                                savedVideoMedia = saved
-                                statusBanner = "Video saved to gallery!"
+                                savedVideoMedia = saved.media
+                                compositeResult = saved
+                                statusBanner = null
                             }
                         } else {
                             cameraError = "Recording stopped unexpectedly."
@@ -477,6 +642,73 @@ fun BoothScreen(
                     }
                     else -> Unit
                 }
+            }
+        }
+    }
+
+    val latestStartPhotoSequence by rememberUpdatedState { startPhotoSequence() }
+    val latestToggleVideoRecording by rememberUpdatedState { toggleVideoRecording() }
+    val latestIsRecording by rememberUpdatedState(isRecording)
+
+    // Keep palm trigger callback pointing to the latest shutter actions & guard state
+    SideEffect {
+        palmTriggerHandler.value = {
+            if (!latestIsCapturing && !latestIsSaving && !latestIsRecording && latestCompositeResult == null) {
+                if (latestMode == "video") {
+                    latestToggleVideoRecording()
+                } else {
+                    latestStartPhotoSequence()
+                }
+            }
+        }
+    }
+
+    // Listen to physical shutter button events over USB PTP (Sony 0xC201, Canon 0xC186/0xC181, Nikon 0xC101, Standard 0x4002)
+    // Behaves identically to the Booth Photo (with countdown) or Video shutter button.
+    LaunchedEffect(settings.cameraSource) {
+        if (!isUsbPtpSource) return@LaunchedEffect
+        var lastTriggerMs = 0L
+        viewModel.sonyPhysicalShutterEvents.collect {
+            val now = System.currentTimeMillis()
+            if (now - lastTriggerMs < 450L) return@collect
+            lastTriggerMs = now
+
+            if (latestMode == "video") {
+                latestToggleVideoRecording()
+                return@collect
+            }
+
+            if (latestIsCapturing || latestIsSaving || latestCompositeResult != null) return@collect
+
+            if (latestSkipCountdown || latestCountdownSeconds <= 0) {
+                // Instant capture mode (countdown = 0s or Instant Capture enabled): download the physical shot directly
+                isCapturingSequence = true
+                cameraError = null
+                statusBanner = "Shutter fisik terdeteksi — mengunduh foto dari Sony A7..."
+                flashAlphaTarget = 0.92f
+                val shot = viewModel.downloadSonyPhysicalPhoto()
+                delay(120)
+                flashAlphaTarget = 0f
+                if (shot != null) {
+                    val oriented = if (latestMirrorPreview) {
+                        val m = Matrix().apply { postScale(-1f, 1f) }
+                        Bitmap.createBitmap(shot, 0, 0, shot.width, shot.height, m, true)
+                    } else shot
+                    val filtered = ArayFilters.applyToBitmap(oriented, latestSelectedFilterId)
+                    capturedShots.add(filtered)
+                    if (capturedShots.size >= latestRequiredShots) {
+                        latestFinalize()
+                    } else {
+                        statusBanner = "Foto ${capturedShots.size}/$latestRequiredShots dari shutter fisik diterima! Tekan shutter lagi atau ketuk Finish."
+                    }
+                } else {
+                    statusBanner = null
+                    cameraError = "Shutter fisik terdeteksi, namun gagal mengunduh foto. Set Still Img. Save Dest. = PC+Camera / PC Only & format JPEG."
+                }
+                isCapturingSequence = false
+            } else {
+                // Standard Booth mode: run the exact same countdown + multi-shot sequence as the on-screen shutter button
+                latestStartPhotoSequence()
             }
         }
     }
@@ -501,18 +733,18 @@ fun BoothScreen(
     val filterDef = remember(selectedFilterId) { ArayFilters.findById(selectedFilterId) }
     val cameraSourceLabel = when (settings.cameraSource) {
         "uvc_capture_card" -> "USB Capture Card"
-        "ptp_dslr", "sony_wifi" -> {
-            val transport = if (isSonyWifi) "Sony WiFi" else "Sony PTP"
+        "ptp_dslr", "canon_ptp", "nikon_ptp", "generic_ptp", "sony_wifi" -> {
+            val transport = ptpBrandLabel
             when (val st = sonyState) {
                 is SonyConnectionState.Connected -> buildString {
-                    append(if (st.isWifi) "Sony WiFi" else "Sony PTP")
+                    append(if (st.isWifi) "Sony WiFi" else ptpBrandLabel)
                     if (st.resolutionLabel.isNotBlank()) append(" · ${st.resolutionLabel}")
                     if (st.fps > 0) append(" · ${st.fps} FPS") else append(" · Live")
                 }
                 is SonyConnectionState.Connecting -> "$transport · Connecting"
                 is SonyConnectionState.RequestingPermission -> "$transport · Permission"
                 is SonyConnectionState.Error -> "$transport · Disconnected"
-                is SonyConnectionState.Disconnected -> if (isSonyWifi) "Sony WiFi Remote" else "Direct USB DSLR"
+                is SonyConnectionState.Disconnected -> if (isSonyWifi) "Sony WiFi Remote" else ptpBrandLabel
             }
         }
         else -> "Built-in"
@@ -525,7 +757,9 @@ fun BoothScreen(
             .background(Color.Black)
     ) {
         if (compositeResult != null) {
-            val (mediaEntity, bmp) = compositeResult!!
+            val result = compositeResult!!
+            val mediaEntity = result.media
+            val bmp = result.bitmap
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -544,9 +778,9 @@ fun BoothScreen(
                         style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.Bold
                     )
-                    ArayBadge(text = "Saved Locally", variant = ArayBadgeVariant.SUCCESS)
+                    ArayBadge(text = if (result.isVideo) "Video Saved" else "Saved Locally", variant = ArayBadgeVariant.SUCCESS)
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -556,26 +790,129 @@ fun BoothScreen(
                         .border(1.dp, Gold400.copy(alpha = 0.35f), RoundedCornerShape(18.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = "Captured composite photo",
-                        modifier = Modifier.fillMaxSize().padding(8.dp),
-                        contentScale = ContentScale.Fit
-                    )
+                    if (result.isVideo) {
+                        AndroidView(
+                            factory = { ctx ->
+                                VideoView(ctx).apply {
+                                    setVideoPath(mediaEntity.originalPath)
+                                    setOnPreparedListener { mp ->
+                                        mp.isLooping = true
+                                        start()
+                                    }
+                                }
+                            },
+                            update = { vv ->
+                                vv.setVideoPath(mediaEntity.originalPath)
+                                vv.start()
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "Captured composite photo",
+                            modifier = Modifier.fillMaxSize().padding(8.dp),
+                            contentScale = ContentScale.Fit
+                        )
+                    }
                 }
-                Spacer(Modifier.height(14.dp))
+
+                // Individual shot thumbnails — tap any shot to retake only that frame (from original ARAY v4.6.2)
+                if (!result.isVideo && capturedShots.size > 1) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Ketuk foto kecil untuk mengulang jepretan tertentu",
+                        color = Silver400,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        capturedShots.forEachIndexed { idx, shotBmp ->
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(1.dp, PurpleHaze300.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                    .clickable { retakeSingleShot(idx) }
+                                    .testTag("booth_retake_shot_${idx + 1}")
+                            ) {
+                                Image(
+                                    bitmap = shotBmp.asImageBitmap(),
+                                    contentDescription = "Retake shot ${idx + 1}",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .background(Color.Black.copy(alpha = 0.65f))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                ) {
+                                    Text("${idx + 1}", color = Gold300, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                // Prominent Queue Number & Filename card (from original ARAY v4.7.30 / v4.7.101)
+                Surface(
+                    color = PurpleHaze500.copy(alpha = 0.16f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Gold400.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("booth_queue_number_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.ConfirmationNumber,
+                            contentDescription = "Queue number",
+                            tint = Gold300,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Antrean ke: ${result.queueNumber}",
+                                color = Gold300,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = result.fileName,
+                                color = Silver200,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        ArayBadge(text = "#${result.queueNumber}", variant = ArayBadgeVariant.GOLD)
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (settings.showPrintButton) {
+                    if (!result.isVideo && bmp != null && settings.showPrintButton) {
                         ArayButton(
                             text = "Print",
                             icon = Icons.Default.Print,
                             variant = ArayButtonVariant.SILVER,
                             onClick = {
                                 if (activity != null) {
-                                    viewModel.printBitmap(activity, bmp, "ARAY_${mediaEntity.id.take(8)}")
+                                    viewModel.printBitmap(activity, bmp, "ARAY_Q${result.queueNumber}")
                                 }
                             },
                             modifier = Modifier.weight(1f).testTag("booth_print_button")
@@ -737,7 +1074,7 @@ fun BoothScreen(
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         ArayButton(
-                                            text = "Reconnect Sony",
+                                            text = "Reconnect",
                                             icon = Icons.Default.Refresh,
                                             variant = ArayButtonVariant.GOLD,
                                             onClick = {
@@ -768,24 +1105,26 @@ fun BoothScreen(
                                         text = if (isSonyWifi) {
                                             "Connect to your Sony A7 Wi-Fi hotspot."
                                         } else {
-                                            "Connect your Sony A7 via USB OTG cable."
+                                            "Connect your $ptpBrandLabel camera via USB OTG cable."
                                         },
                                         color = Silver100,
                                         style = MaterialTheme.typography.titleMedium,
                                         textAlign = TextAlign.Center
                                     )
                                     Text(
-                                        text = if (isSonyWifi) {
-                                            "Join DIRECT-... Wi-Fi from Sony A7 → Send to Smartphone (${settings.sonyWifiHost}:${settings.sonyWifiPort})."
-                                        } else {
-                                            "Set camera Menu → Setup → USB Connection → PC Remote & USB LUN → Single."
+                                        text = when (settings.cameraSource) {
+                                            "sony_wifi" -> "Join DIRECT-... Wi-Fi from Sony A7 → Send to Smartphone (${settings.sonyWifiHost}:${settings.sonyWifiPort})."
+                                            "canon_ptp" -> "Matikan Wi-Fi Canon, set mode M/Av/Tv/P, pasang kartu SD (JPEG)."
+                                            "nikon_ptp" -> "Pasang kartu SD (JPEG) di Nikon, set mode M/A/S/P, tutup app MTP lain."
+                                            "generic_ptp" -> "Set USB mode kamera ke PTP / PC Tether (capture foto standar)."
+                                            else -> "Sony: Menu → Setup → USB Connection → PC Remote & USB LUN → Single (Canon & Nikon juga otomatis terdeteksi)."
                                         },
                                         color = Silver400,
                                         style = MaterialTheme.typography.bodySmall,
                                         textAlign = TextAlign.Center
                                     )
                                     ArayButton(
-                                        text = if (isSonyWifi) "Connect Sony WiFi" else "Connect Sony A7",
+                                        text = if (isSonyWifi) "Connect Sony WiFi" else "Connect $ptpBrandLabel",
                                         icon = if (isSonyWifi) Icons.Default.Wifi else Icons.Default.Usb,
                                         variant = ArayButtonVariant.GOLD,
                                         onClick = {
@@ -906,44 +1245,64 @@ fun BoothScreen(
                 }
             }
 
-            // Top HUD bar
+            // Minimalist Top HUD bar
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.72f),
+                                Color.Black.copy(alpha = 0.32f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+                    .padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                // Status + Kiosk/Switch row (never overflows on narrow screens)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         ArayBadge(
                             text = cameraSourceLabel,
                             variant = if (settings.cameraSource == "builtin") ArayBadgeVariant.PURPLE else ArayBadgeVariant.GOLD
                         )
                         if (activeEvent != null) {
-                            ArayBadge(text = activeEvent!!.name.take(18), variant = ArayBadgeVariant.SILVER)
+                            ArayBadge(text = activeEvent!!.name.take(16), variant = ArayBadgeVariant.SILVER)
                         }
-                    }
-                    if (isSonyMode) {
-                        val st = sonyState as? SonyConnectionState.Connected
-                        val exposure = listOfNotNull(
-                            st?.iso?.takeIf { it.isNotBlank() }?.let { "ISO $it" },
-                            st?.shutterSpeed?.takeIf { it.isNotBlank() },
-                            st?.aperture?.takeIf { it.isNotBlank() }
-                        ).joinToString(" · ")
-                        if (exposure.isNotBlank()) {
-                            ArayBadge(text = exposure, variant = ArayBadgeVariant.PURPLE)
+                        if (isSonyMode) {
+                            val st = sonyState as? SonyConnectionState.Connected
+                            val exposure = listOfNotNull(
+                                st?.iso?.takeIf { it.isNotBlank() }?.let { "ISO $it" },
+                                st?.shutterSpeed?.takeIf { it.isNotBlank() },
+                                st?.aperture?.takeIf { it.isNotBlank() }
+                            ).joinToString(" · ")
+                            if (exposure.isNotBlank()) {
+                                ArayBadge(text = exposure, variant = ArayBadgeVariant.PURPLE)
+                            }
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (!isSonyMode) {
+                            IconButton(
+                                onClick = { isFrontCamera = !isFrontCamera },
+                                modifier = Modifier.testTag("booth_flip_camera_button")
+                            ) {
+                                Icon(Icons.Default.Cameraswitch, contentDescription = "Switch camera", tint = Silver100)
+                            }
+                        }
                         if (settings.kioskMode) {
                             IconButton(
                                 onClick = onRequestExitKiosk,
@@ -952,21 +1311,131 @@ fun BoothScreen(
                                 Icon(Icons.Default.Lock, contentDescription = "Exit kiosk mode", tint = Gold300)
                             }
                         }
-                        IconButton(
-                            onClick = { isFrontCamera = !isFrontCamera },
-                            modifier = Modifier.testTag("booth_flip_camera_button")
+                    }
+                }
+
+                // Minimalist essential quick toggles: Countdown, Palm Trigger, Mirror (+ Photo/Video if combined)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BoothMinimalToggle(
+                        label = if (countdownSeconds > 0) "${countdownSeconds}s" else "Off",
+                        icon = Icons.Default.Timer,
+                        active = countdownSeconds > 0,
+                        onClick = {
+                            val opts = listOf(0, 3, 5, 7, 10)
+                            val next = opts[(opts.indexOf(countdownSeconds).coerceAtLeast(0) + 1) % opts.size]
+                            countdownSeconds = next
+                            viewModel.updateSettings { it.copy(boothCountdownSeconds = next) }
+                        },
+                        testTag = "booth_countdown_chip"
+                    )
+                    BoothMinimalToggle(
+                        label = "Palm",
+                        icon = Icons.Default.PanTool,
+                        active = settings.palmTrigger,
+                        onClick = {
+                            viewModel.updateSettings { it.copy(palmTrigger = !it.palmTrigger) }
+                        },
+                        testTag = "booth_palm_toggle"
+                    )
+                    BoothMinimalToggle(
+                        label = "Mirror",
+                        icon = Icons.Default.Flip,
+                        active = mirrorPreview,
+                        onClick = {
+                            val next = !mirrorPreview
+                            mirrorPreview = next
+                            viewModel.updateSettings { it.copy(cameraMirror = next) }
+                        },
+                        testTag = "booth_mirror_button"
+                    )
+                    if (settings.boothMode == "combined") {
+                        BoothMinimalToggle(
+                            label = if (mode == "photo") "Photo" else "Video",
+                            icon = if (mode == "photo") Icons.Default.CameraAlt else Icons.Default.Videocam,
+                            active = mode == "video",
+                            onClick = {
+                                if (!isRecording && !isCapturingSequence) {
+                                    mode = if (mode == "photo") "video" else "photo"
+                                }
+                            },
+                            testTag = "booth_mode_toggle"
+                        )
+                    }
+                }
+
+                // Minimalist floating Palm Trigger status pill (shown only while active in preview)
+                AnimatedVisibility(
+                    visible = settings.palmTrigger &&
+                        compositeResult == null &&
+                        countdownDisplay == 0 &&
+                        !isSaving &&
+                        !isRecording &&
+                        !isCapturingSequence &&
+                        palmState.message.isNotBlank(),
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    val accentColor = when (palmState.phase) {
+                        PalmPhase.CONFIRMED -> StatusSuccess
+                        PalmPhase.DETECTED, PalmPhase.COOLDOWN -> Gold300
+                        PalmPhase.ERROR -> StatusDanger
+                        else -> Silver100
+                    }
+                    val borderColor = when (palmState.phase) {
+                        PalmPhase.CONFIRMED -> StatusSuccess.copy(alpha = 0.7f)
+                        PalmPhase.DETECTED, PalmPhase.COOLDOWN -> Gold300.copy(alpha = 0.65f)
+                        PalmPhase.ERROR -> StatusDanger.copy(alpha = 0.65f)
+                        else -> Color.White.copy(alpha = 0.18f)
+                    }
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color.Black.copy(alpha = 0.42f),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, borderColor),
+                            modifier = Modifier.testTag("booth_palm_status_pill")
                         ) {
-                            Icon(Icons.Default.Cameraswitch, contentDescription = "Switch camera", tint = Silver100)
-                        }
-                        IconButton(
-                            onClick = { mirrorPreview = !mirrorPreview },
-                            modifier = Modifier.testTag("booth_mirror_button")
-                        ) {
-                            Icon(
-                                Icons.Default.Flip,
-                                contentDescription = "Mirror preview",
-                                tint = if (mirrorPreview) Gold300 else Silver400
-                            )
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PanTool,
+                                        contentDescription = "Palm trigger status",
+                                        tint = accentColor,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = palmState.message,
+                                        color = accentColor,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (palmState.phase == PalmPhase.DETECTED) {
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    LinearProgressIndicator(
+                                        progress = { palmState.holdProgress.coerceIn(0f, 1f) },
+                                        modifier = Modifier
+                                            .width(96.dp)
+                                            .height(2.dp)
+                                            .clip(RoundedCornerShape(50)),
+                                        color = Gold300,
+                                        trackColor = Color.White.copy(alpha = 0.2f)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1022,19 +1491,29 @@ fun BoothScreen(
                 }
             }
 
-            // Bottom HUD controls
+            // Minimalist Bottom HUD (Shutter only + pending physical-shutter thumbnails)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
-                    .background(Color.Black.copy(alpha = 0.65f))
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.45f),
+                                Color.Black.copy(alpha = 0.78f)
+                            )
+                        )
+                    )
+                    .padding(horizontal = 16.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Shot progress thumbnails while capturing
-                if (capturedShots.isNotEmpty() && isCapturingSequence) {
+                // Shot progress thumbnails while capturing or collecting physical-shutter shots
+                if (capturedShots.isNotEmpty()) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1054,111 +1533,38 @@ fun BoothScreen(
                             text = "${capturedShots.size}/$requiredShots",
                             color = Gold300,
                             style = MaterialTheme.typography.labelLarge,
-                            modifier = Modifier.padding(start = 8.dp)
+                            modifier = Modifier.padding(start = 8.dp, end = 8.dp)
                         )
-                    }
-                }
-
-                // Filter strip
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ArayFilters.ALL.forEach { f ->
-                        val active = f.id == selectedFilterId
-                        Surface(
-                            onClick = {
-                                selectedFilterId = f.id
-                                if (mode == "video") {
-                                    viewModel.updateSettings { it.copy(cameraEffectVideo = f.id) }
-                                } else {
-                                    viewModel.updateSettings { it.copy(cameraEffect = f.id) }
-                                }
-                            },
-                            shape = RoundedCornerShape(50),
-                            color = if (active) PurpleHaze500 else Color.White.copy(alpha = 0.12f),
-                            modifier = Modifier.height(48.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        if (!isCapturingSequence && !isSaving) {
+                            Surface(
+                                onClick = {
+                                    scope.launch {
+                                        finalizeCapturedShots()
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = Gold400,
+                                modifier = Modifier.height(48.dp).testTag("booth_finish_shots_button")
                             ) {
-                                if (active) {
-                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = Gold300, modifier = Modifier.size(14.dp))
+                                Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                                    Text("Finish", color = SurfaceBase, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                                 }
-                                Text(
-                                    text = f.name,
-                                    color = if (active) Color.White else Silver200,
-                                    style = MaterialTheme.typography.labelMedium
-                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Surface(
+                                onClick = {
+                                    capturedShots.clear()
+                                    statusBanner = null
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color.White.copy(alpha = 0.14f),
+                                modifier = Modifier.height(48.dp).testTag("booth_clear_shots_button")
+                            ) {
+                                Box(modifier = Modifier.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+                                    Text("Clear", color = Silver200, style = MaterialTheme.typography.labelMedium)
+                                }
                             }
                         }
-                    }
-                }
-
-                // Quick chips row: Ratio, Countdown, Template
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (settings.boothMode == "combined") {
-                        BoothMiniChip(
-                            label = if (mode == "photo") "Photo" else "Video",
-                            icon = if (mode == "photo") Icons.Default.CameraAlt else Icons.Default.Videocam,
-                            highlighted = true,
-                            onClick = {
-                                if (!isRecording && !isCapturingSequence) {
-                                    mode = if (mode == "photo") "video" else "photo"
-                                }
-                            },
-                            testTag = "booth_mode_toggle"
-                        )
-                    }
-                    BoothMiniChip(
-                        label = selectedRatio,
-                        onClick = {
-                            val ratios = listOf("9:16", "1:1", "4:3", "16:9")
-                            val next = ratios[(ratios.indexOf(selectedRatio) + 1) % ratios.size]
-                            selectedRatio = next
-                            if (mode == "video") {
-                                viewModel.updateSettings { it.copy(aspectRatioVideo = next) }
-                            } else {
-                                viewModel.updateSettings { it.copy(aspectRatio = next) }
-                            }
-                        },
-                        testTag = "booth_ratio_chip"
-                    )
-                    BoothMiniChip(
-                        label = "${countdownSeconds}s",
-                        icon = Icons.Default.Timer,
-                        onClick = {
-                            val opts = listOf(0, 3, 5, 7, 10)
-                            val next = opts[(opts.indexOf(countdownSeconds).coerceAtLeast(0) + 1) % opts.size]
-                            countdownSeconds = next
-                            viewModel.updateSettings { it.copy(boothCountdownSeconds = next) }
-                        },
-                        testTag = "booth_countdown_chip"
-                    )
-                    if (mode == "photo") {
-                        BoothMiniChip(
-                            label = "$activeTemplateName ($requiredShots)",
-                            icon = Icons.Default.DashboardCustomize,
-                            onClick = onOpenTemplates,
-                            testTag = "booth_template_chip"
-                        )
-                    } else {
-                        BoothMiniChip(
-                            label = "${activeVideoTemplate.name} · ${activeVideoTemplate.duration}s",
-                            icon = Icons.Default.Videocam,
-                            onClick = {},
-                            testTag = "booth_video_template_chip"
-                        )
                     }
                 }
 
@@ -1253,37 +1659,52 @@ fun BoothScreen(
 }
 
 @Composable
-private fun BoothMiniChip(
+private fun BoothMinimalToggle(
     label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
-    highlighted: Boolean = false,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    active: Boolean,
     onClick: () -> Unit,
     testTag: String
 ) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = if (highlighted) Gold400.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.14f),
-        modifier = Modifier.height(48.dp).testTag(testTag)
+    // Full 48.dp touch target wrapping a sleek 34.dp translucent pill
+    Box(
+        modifier = Modifier
+            .height(48.dp)
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = if (active) Gold400.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.08f),
+            border = androidx.compose.foundation.BorderStroke(
+                width = 1.dp,
+                color = if (active) Gold300.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.14f)
+            )
         ) {
-            if (icon != null) {
+            Row(
+                modifier = Modifier
+                    .height(34.dp)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
                 Icon(
-                    icon,
-                    contentDescription = null,
-                    tint = if (highlighted) Gold300 else PurpleHaze200,
-                    modifier = Modifier.size(16.dp)
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = if (active) Gold300 else Silver300,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = label,
+                    color = if (active) Gold300 else Silver200,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            Text(
-                text = label,
-                color = if (highlighted) Gold300 else Silver100,
-                style = MaterialTheme.typography.labelMedium
-            )
         }
     }
 }

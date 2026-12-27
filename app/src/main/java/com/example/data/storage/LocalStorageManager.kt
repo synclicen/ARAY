@@ -159,8 +159,8 @@ class LocalStorageManager(private val context: Context) {
                 if (intf.interfaceClass == UsbConstants.USB_CLASS_STILL_IMAGE) isPtp = true
             }
             if (!isVideo && !isPtp) {
-                // Known camera vendors (Sony, Canon, Nikon, Fujifilm, Panasonic)
-                if (dev.vendorId in setOf(0x054C, 0x04A9, 0x04B0, 0x04CB, 0x04DA)) {
+                // Known camera vendors (Sony, Canon, Nikon, Fujifilm, Panasonic, Olympus, Pentax)
+                if (dev.vendorId in setOf(0x054C, 0x04A9, 0x04B0, 0x04CB, 0x04DA, 0x07B4, 0x0A17)) {
                     isPtp = true
                 }
             }
@@ -171,6 +171,8 @@ class LocalStorageManager(private val context: Context) {
                     0x04B0 -> "Nikon"
                     0x04CB -> "Fujifilm"
                     0x04DA -> "Panasonic"
+                    0x07B4 -> "Olympus"
+                    0x0A17 -> "Pentax"
                     else -> dev.manufacturerName ?: "USB"
                 }
                 UsbCameraInfo(

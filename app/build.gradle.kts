@@ -58,6 +58,10 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    androidResources {
+        noCompress += "task"
+    }
 }
 
 dependencies {
@@ -95,6 +99,7 @@ dependencies {
 
     implementation(libs.coil.compose)
     implementation(libs.zxing.core)
+    implementation(libs.mediapipe.tasks.vision)
 
     debugImplementation(libs.androidx.ui.tooling)
 }

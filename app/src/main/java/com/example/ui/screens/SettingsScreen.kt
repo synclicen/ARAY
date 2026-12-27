@@ -174,9 +174,12 @@ fun SettingsScreen(
                 Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(
                         "builtin" to "Built-in",
-                        "uvc_capture_card" to "USB Capture Card",
-                        "ptp_dslr" to "USB DSLR (PTP)",
-                        "sony_wifi" to "Sony WiFi"
+                        "ptp_dslr" to "Sony / Auto USB",
+                        "canon_ptp" to "Canon EOS",
+                        "nikon_ptp" to "Nikon DSLR / Z",
+                        "generic_ptp" to "PTP Lainnya",
+                        "sony_wifi" to "Sony WiFi",
+                        "uvc_capture_card" to "USB Capture Card"
                     ).forEach { (key, label) ->
                         val active = settings.cameraSource == key
                         Surface(
@@ -191,7 +194,22 @@ fun SettingsScreen(
                         }
                     }
                 }
-                if (settings.cameraSource == "uvc_capture_card" || settings.cameraSource == "ptp_dslr") {
+                val isUsbPtpSource = settings.cameraSource in setOf("ptp_dslr", "canon_ptp", "nikon_ptp", "generic_ptp")
+                val cameraBrandName = when (settings.cameraSource) {
+                    "canon_ptp" -> "Canon EOS"
+                    "nikon_ptp" -> "Nikon"
+                    "generic_ptp" -> "PTP DSLR"
+                    "sony_wifi" -> "Sony WiFi"
+                    else -> "Sony A7"
+                }
+                val cameraSetupTip = when (settings.cameraSource) {
+                    "canon_ptp" -> "Canon EOS Setup: Matikan Wi-Fi kamera, set dial ke M/Av/Tv/P, pasang kartu SD (format JPEG), lalu hubungkan kabel data USB OTG."
+                    "nikon_ptp" -> "Nikon Setup: Pasang kartu SD (format JPEG), set dial ke M/A/S/P, tutup aplikasi galeri/MTP lain, lalu hubungkan kabel data USB OTG."
+                    "generic_ptp" -> "PTP Umum (Fuji/Panasonic/Olympus/Pentax): Set USB ke PC Tether / PTP. Capture foto aktif; untuk Live View gunakan USB Capture Card."
+                    "sony_wifi" -> "Sony A7 Wi-Fi Setup: Enable Send to Smartphone / Smart Remote Embedded, connect phone to DIRECT-... hotspot."
+                    else -> "Sony A7 / Auto USB: Untuk Sony set USB Connection → PC Remote & USB LUN → Single. Canon & Nikon juga otomatis terdeteksi."
+                }
+                if (settings.cameraSource == "uvc_capture_card" || isUsbPtpSource) {
                     Spacer(Modifier.height(10.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Detected USB Cameras (${usbCameras.size})", color = Silver300, style = MaterialTheme.typography.bodySmall)
@@ -205,7 +223,7 @@ fun SettingsScreen(
                     }
                     if (usbCameras.isEmpty()) {
                         Text(
-                            "No UVC/PTP USB device detected. Plug in your Sony A7 via USB OTG and set USB Connection → PC Remote & USB LUN → Single.",
+                            "No UVC/PTP USB device detected. $cameraSetupTip",
                             color = Silver500,
                             style = MaterialTheme.typography.bodySmall
                         )
@@ -232,7 +250,7 @@ fun SettingsScreen(
                     }
                 }
 
-                if (settings.cameraSource == "ptp_dslr" || settings.cameraSource == "sony_wifi") {
+                if (isUsbPtpSource || settings.cameraSource == "sony_wifi") {
                     val isWifiMode = settings.cameraSource == "sony_wifi"
                     Spacer(Modifier.height(10.dp))
                     val statusText = when (val st = sonyState) {
@@ -291,21 +309,15 @@ fun SettingsScreen(
                                         modifier = Modifier.weight(0.9f).testTag("settings_sony_wifi_port")
                                     )
                                 }
-                                Text(
-                                    "Sony A7 Wi-Fi Setup: Enable Send to Smartphone / Smart Remote Embedded, connect phone to DIRECT-... hotspot.",
-                                    color = Silver500,
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            } else {
-                                Text(
-                                    "Sony A7 Setup: Menu → Setup → USB Connection → PC Remote & USB LUN → Single.",
-                                    color = Silver500,
-                                    style = MaterialTheme.typography.bodySmall
-                                )
                             }
+                            Text(
+                                cameraSetupTip,
+                                color = Silver500,
+                                style = MaterialTheme.typography.bodySmall
+                            )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 ArayButton(
-                                    text = if (sonyState is SonyConnectionState.Connected) "Reconnect" else if (isWifiMode) "Connect WiFi" else "Connect Sony A7",
+                                    text = if (sonyState is SonyConnectionState.Connected) "Reconnect" else if (isWifiMode) "Connect WiFi" else "Connect $cameraBrandName",
                                     icon = if (isWifiMode) Icons.Default.Wifi else Icons.Default.Usb,
                                     variant = ArayButtonVariant.GOLD,
                                     onClick = {
@@ -620,7 +632,7 @@ fun SettingsScreen(
                     }
                 }
 
-                AraySettingRow(icon = Icons.Default.PanTool, label = "Palm Trigger (Beta)", hint = "Preference saved for gesture trigger") {
+                AraySettingRow(icon = Icons.Default.PanTool, label = "Palm Trigger", hint = "Show open palm, then lower hand to start (MediaPipe)") {
                     AraySwitch(
                         checked = settings.palmTrigger,
                         onCheckedChange = { p -> viewModel.updateSettings { it.copy(palmTrigger = p) } }
@@ -632,6 +644,12 @@ fun SettingsScreen(
                         onValueChange = { v -> viewModel.updateSettings { it.copy(palmTriggerSensitivity = v) } },
                         valueRange = 0.2f..1f,
                         colors = SliderDefaults.colors(thumbColor = Gold400, activeTrackColor = PurpleHaze500)
+                    )
+                    Text(
+                        text = "Sensitivity: ${(settings.palmTriggerSensitivity * 100).toInt()}% (higher = easier trigger)",
+                        color = Silver400,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(bottom = 6.dp)
                     )
                 }
 

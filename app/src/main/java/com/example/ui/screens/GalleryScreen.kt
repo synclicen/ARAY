@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sort
@@ -47,6 +48,8 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -65,6 +68,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -73,6 +77,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.db.MediaEntity
 import com.example.data.model.SyncStatus
+import com.example.data.model.extractQueueNumber
 import com.example.ui.components.ArayBadge
 import com.example.ui.components.ArayBadgeVariant
 import com.example.ui.components.ArayButton
@@ -107,6 +112,7 @@ fun GalleryScreen(viewModel: ArayViewModel) {
 
     var typeFilter by remember { mutableStateOf("all") }
     var eventFilterId by remember { mutableStateOf<String?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
     var sortNewest by remember { mutableStateOf(true) }
     var pageCount by remember { mutableIntStateOf(PAGE_SIZE) }
     var selectMode by remember { mutableStateOf(false) }
@@ -124,12 +130,19 @@ fun GalleryScreen(viewModel: ArayViewModel) {
     val rawShotIds = remember(dedupedMedia) {
         dedupedMedia.filter { it.originalPath.contains("/Original/") && it.type == "photo" }.map { it.id }
     }
-    val filtered = remember(dedupedMedia, typeFilter, eventFilterId, sortNewest) {
+    val filtered = remember(dedupedMedia, typeFilter, eventFilterId, searchQuery, sortNewest) {
+        val q = searchQuery.trim().lowercase()
         dedupedMedia
             .filter { item ->
                 val typeOk = typeFilter == "all" || item.type == typeFilter
                 val eventOk = eventFilterId == null || item.eventId == eventFilterId
-                typeOk && eventOk
+                val fileName = File(item.originalPath).name.lowercase()
+                val queueStr = extractQueueNumber(item.originalPath)?.lowercase().orEmpty()
+                val searchOk = q.isEmpty() ||
+                    queueStr.contains(q.removePrefix("#")) ||
+                    fileName.contains(q) ||
+                    (eventNames[item.eventId]?.lowercase()?.contains(q) == true)
+                typeOk && eventOk && searchOk
             }
             .let { list ->
                 if (sortNewest) list.sortedByDescending { it.createdAt } else list.sortedBy { it.createdAt }
@@ -188,6 +201,34 @@ fun GalleryScreen(viewModel: ArayViewModel) {
         }
 
         Spacer(Modifier.height(10.dp))
+
+        // Search by queue number (e.g. 001), filename, or event
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = { Text("Cari no. antrean (mis. 001) atau nama file...", color = Silver500) },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = Silver400) },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { searchQuery = "" }) {
+                        Icon(Icons.Default.Close, contentDescription = "Clear search", tint = Silver300)
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = Gold400,
+                unfocusedBorderColor = Silver300.copy(alpha = 0.2f),
+                focusedTextColor = Silver100,
+                unfocusedTextColor = Silver200,
+                focusedContainerColor = SurfaceRaised,
+                unfocusedContainerColor = SurfaceRaised
+            ),
+            modifier = Modifier.fillMaxWidth().testTag("gallery_search_input")
+        )
+
+        Spacer(Modifier.height(8.dp))
 
         // Type filter chips
         Row(
@@ -371,6 +412,25 @@ fun GalleryScreen(viewModel: ArayViewModel) {
                             compact = true,
                             modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
                         )
+                        val queueNum = extractQueueNumber(item.originalPath)
+                        if (queueNum != null) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(6.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color.Black.copy(alpha = 0.72f))
+                                    .border(1.dp, Gold400.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "#$queueNum",
+                                    color = Gold300,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                         if (selectMode) {
                             Box(
                                 modifier = Modifier
@@ -465,6 +525,25 @@ fun GalleryScreen(viewModel: ArayViewModel) {
                     }
                 }
                 Spacer(Modifier.height(12.dp))
+                val detailQueue = extractQueueNumber(current.originalPath)
+                val detailFileName = File(current.originalPath).name
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (detailQueue != null) {
+                        ArayBadge(text = "Antrean #$detailQueue", variant = ArayBadgeVariant.GOLD)
+                    }
+                    Text(
+                        text = detailFileName,
+                        color = Silver100,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
                 Text(
                     text = "${eventNames[current.eventId] ?: "Event"} · ${current.createdAt.take(16).replace("T", " ")}",
                     color = Silver400,

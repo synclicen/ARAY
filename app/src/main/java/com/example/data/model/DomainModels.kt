@@ -83,7 +83,7 @@ data class AraySettings(
     val printOrientation: String = "portrait",
     val printQuality: String = "normal",
     val printFit: String = "contain",
-    val cameraSource: String = "builtin", // builtin | uvc_capture_card | ptp_dslr | sony_wifi
+    val cameraSource: String = "builtin", // builtin | uvc_capture_card | ptp_dslr | canon_ptp | nikon_ptp | generic_ptp | sony_wifi
     val cameraFacing: String = "user", // user | environment
     val cameraMirror: Boolean = true,
     val photoQuality: String = "high", // small | medium | high | original
@@ -183,4 +183,13 @@ fun formatBytes(bytes: Long): String {
     val i = (Math.log(bytes.toDouble()) / Math.log(k)).toInt().coerceIn(0, units.lastIndex)
     val value = bytes / Math.pow(k, i.toDouble())
     return String.format(java.util.Locale.US, "%.1f %s", value, units[i])
+}
+
+private val QUEUE_NUMBER_REGEX = Regex("""_Q(\d{3,})_""")
+
+fun formatQueueNumber(number: Int): String = number.coerceAtLeast(1).toString().padStart(3, '0')
+
+fun extractQueueNumber(path: String): String? {
+    val fileName = path.substringAfterLast('/').substringAfterLast('\\')
+    return QUEUE_NUMBER_REGEX.find(fileName)?.groupValues?.getOrNull(1)
 }

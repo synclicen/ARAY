@@ -396,6 +396,11 @@ class SonyUsbPtpController(private val context: Context) {
             )
 
             if (isSonySdioActive) {
+                // Ensure shutter S2/S1 start cleanly released so physical button is never locked
+                ioMutex.withLock {
+                    runCatching { sendControlCommand(PROP_SONY_SHUTTER_S2, 0x01) }
+                    runCatching { sendControlCommand(PROP_SONY_SHUTTER_S1, 0x01) }
+                }
                 startEventDrainLoop()
                 startLiveviewPolling()
             } else {
@@ -603,10 +608,16 @@ class SonyUsbPtpController(private val context: Context) {
 
     private fun startEventDrainLoop() {
         eventDrainJob?.cancel()
-        val intEp = epInt ?: return
+        val intEp = epInt
+        if (intEp == null) {
+            addLog("Peringatan: Endpoint interrupt (epInt) tidak tersedia; event shutter fisik mungkin tidak diterima.")
+            return
+        }
         val conn = connection ?: return
+        addLog("Memantau tombol shutter fisik pada epInt 0x${intEp.address.toString(16)}...")
         eventDrainJob = scope.launch {
             val buf = ByteArray(intEp.maxPacketSize.coerceAtLeast(64))
+            var lastLoggedOtherEvent = -1
             while (currentCoroutineContext().isActive && connection === conn) {
                 val read = runCatching { conn.bulkTransfer(intEp, buf, buf.size, 250) }.getOrDefault(-1)
                 if (read >= 8) {
@@ -614,14 +625,20 @@ class SonyUsbPtpController(private val context: Context) {
                     val len = hdr.int
                     val type = hdr.short.toInt() and 0xFFFF
                     val code = hdr.short.toInt() and 0xFFFF
-                    if (type == TYPE_EVENT && len >= 12 && (code == EVENT_SONY_OBJECT_ADDED || code == EVENT_OBJECT_ADDED)) {
-                        objectAddedFlag = true
-                        if (!isCapturingPhoto) {
-                            _physicalShutterEvents.tryEmit(Unit)
+                    if (type == TYPE_EVENT && len >= 8) {
+                        if (code == EVENT_SONY_OBJECT_ADDED || code == EVENT_OBJECT_ADDED) {
+                            objectAddedFlag = true
+                            if (!isCapturingPhoto) {
+                                addLog("Shutter fisik terdeteksi (event 0x${code.toString(16).uppercase()}, ${read}B).")
+                                _physicalShutterEvents.tryEmit(Unit)
+                            }
+                        } else if (code != lastLoggedOtherEvent) {
+                            lastLoggedOtherEvent = code
+                            addLog("Event PTP diterima: 0x${code.toString(16).uppercase()} (${read}B).")
                         }
                     }
                 }
-                delay(60)
+                delay(40)
             }
         }
     }
@@ -795,16 +812,20 @@ class SonyUsbPtpController(private val context: Context) {
     suspend fun downloadPendingPhysicalPhoto(): Bitmap? = withContext(Dispatchers.IO) {
         if (connection == null || !isSonySdioActive) return@withContext null
         isCapturingPhoto = true
-        objectAddedFlag = false
+        objectAddedFlag = true
         try {
-            val bytes = runCatching { pollSonyCapturedObject(timeoutTotalMs = 15000L) }.getOrNull()
+            addLog("Mengambil foto asli dari tombol shutter fisik Sony A7...")
+            val bytes = runCatching { pollSonyCapturedObject(timeoutTotalMs = 15000L, skipZeroSizeCheck = true) }
+                .onFailure { addLog("Gagal polling foto shutter fisik: ${it.message}") }
+                .getOrNull()
             bytes?.let { decodeScaledBitmap(it, MAX_CAPTURED_BITMAP_EDGE) }
         } finally {
+            objectAddedFlag = false
             isCapturingPhoto = false
         }
     }
 
-    private suspend fun pollSonyCapturedObject(timeoutTotalMs: Long): ByteArray {
+    private suspend fun pollSonyCapturedObject(timeoutTotalMs: Long, skipZeroSizeCheck: Boolean = false): ByteArray {
         val startMs = SystemClock.elapsedRealtime()
         var lastInfoSize = 0L
         var lastRespCode = -1
@@ -816,7 +837,7 @@ class SonyUsbPtpController(private val context: Context) {
                 if (info != null && info.responseCode == RESP_OK && info.data.size >= 12) {
                     val compressedSize = ByteBuffer.wrap(info.data, 8, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
                     lastInfoSize = compressedSize
-                    if (compressedSize == 0L && !objectAddedFlag) {
+                    if (!skipZeroSizeCheck && compressedSize == 0L && !objectAddedFlag) {
                         return@withLock null
                     }
                 }

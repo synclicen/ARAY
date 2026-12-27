@@ -38,6 +38,8 @@ class MediaRepository(
         return session
     }
 
+    suspend fun countSessionsByEvent(eventId: String): Int = sessionDao.countByEvent(eventId)
+
     suspend fun recordMedia(
         eventId: String,
         sessionId: String,
@@ -45,10 +47,11 @@ class MediaRepository(
         originalPath: String,
         thumbnailPath: String?,
         checksum: String?,
-        initialSyncStatus: String = "LOCAL_ONLY"
+        initialSyncStatus: String = "LOCAL_ONLY",
+        existingId: String? = null
     ): MediaEntity {
         val entity = MediaEntity(
-            id = UUID.randomUUID().toString(),
+            id = existingId ?: UUID.randomUUID().toString(),
             eventId = eventId,
             sessionId = sessionId,
             type = type,
