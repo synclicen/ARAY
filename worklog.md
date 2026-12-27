@@ -1588,3 +1588,29 @@ Verifikasi lokal: brace/paren balanced; tidak ada referensi liveviewProbeEnabled
 yang tersisa; ioLock reentrant dipakai di semua jalur baru.
 
 Build: tag android-v1.0.142 → GitHub Actions.
+
+BUILD RESULT (android-v1.0.142):
+- Run 52055407109 (rerun — run pertama gagal karena Maven Central 429 rate-limit,
+  bukan error kode): SUCCESS — javac lolos.
+- ARAY-Android-1.0.142-release.apk (27.0 MB)
+  https://github.com/synclicen/ARAY/releases/download/android-v1.0.142/ARAY-Android-1.0.142-release.apk
+- ARAY-Android-1.0.142-debug.apk (29.4 MB)
+- Release: https://github.com/synclicen/ARAY/releases/tag/android-v1.0.142
+
+APA YANG BERBEDA DARI v1.0.141 (kenapa live view masih hitam di v141):
+v141 = port AlphaBooth 1:1 yang BENAR — tapi mekanisme AlphaBooth sendiri belum
+cukup untuk body A7-series: AlphaBooth langsung GetObject/GetThumb(0xFFFFC002)
+tanpa menunggu properti 0xD221 (LiveViewStatus) menjadi non-zero. Di A7 IV,
+selama D221=0 kamera menolak semua akses handle live view dengan 0x200F
+AccessDenied → loop v141 (dan AlphaBooth asli) tidak pernah mendapat frame.
+v142 = tambahan PERSIS dari dua implementasi terverifikasi (libgphoto2 +
+expo-sony-camera): gate D221 + priming GetObjectInfo + refresh ObjectInfo
+tiap frame + PriorityMode/0x5013 writes.
+
+LANGKAH USER:
+1. Install v1.0.142 (update langsung — signature sama).
+2. Kamera: USB Connection = PC Remote, layar aktif, mode Foto.
+3. Booth → tunggu ±5 detik saat aplikasi menunggu D221 siap → live view muncul.
+4. Jika masih hitam: Settings → Test PTP Connection → kini menampilkan status
+   D221 dan kode respons (0x200F AccessDenied / D221=0 berarti kamera belum
+   mengizinkan live view — cek layar kamera & mode).
