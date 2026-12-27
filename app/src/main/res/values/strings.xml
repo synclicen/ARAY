@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ARAY</string>
+    <string name="app_tagline">Are you Ready? and....Yapping!</string>
+    <string name="app_motto">Yap. Snap. Repeat.</string>
+    <string name="app_version_label">ARAY v1.0</string>
+    <string name="footer_credits">© 2026 · Made by Fajrianor - ARAY: Are You Ready? and....Yapping! - Pusat Humas dan Keterbukaan Informasi · UIN Antasari Banjarmasin</string>
+
+    <!-- Navigation -->
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_events">Events</string>
+    <string name="nav_booth">Booth</string>
+    <string name="nav_gallery">Gallery</string>
+    <string name="nav_templates">Templates</string>
+    <string name="nav_sync">Sync Center</string>
+    <string name="nav_printer">Printer</string>
+    <string name="nav_settings">Settings</string>
+    <string name="nav_more">More</string>
+
+    <!-- Actions -->
+    <string name="action_new_event">New Event</string>
+    <string name="action_create_event">Create Event</string>
+    <string name="action_start_booth">Start Booth</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_close">Close</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_archive">Archive</string>
+    <string name="action_duplicate">Duplicate</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="action_back">Back</string>
+    <string name="action_continue">Continue</string>
+    <string name="action_skip_for_now">Skip for now</string>
+    <string name="action_lets_yap">Let\'s Yap!</string>
+    <string name="action_print">Print</string>
+    <string name="action_share">Share</string>
+    <string name="action_retake">Retake</string>
+    <string name="action_sync_now">Sync Now</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">Resume</string>
+    <string name="action_connect">Connect</string>
+    <string name="action_disconnect">Disconnect</string>
+    <string name="action_change_folder">Change Folder</string>
+    <string name="action_upload_frame">Upload Custom Frame</string>
+
+    <!-- Accessibility descriptions -->
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_more_menu">More options menu</string>
+    <string name="cd_camera_preview">Live camera preview</string>
+    <string name="cd_flip_camera">Switch front or back camera</string>
+    <string name="cd_mirror_camera">Toggle mirror preview</string>
+    <string name="cd_close">Close dialog</string>
+    <string name="cd_copy">Copy to clipboard</string>
+    <string name="cd_shutter">Capture photo</string>
+    <string name="cd_record">Start or stop recording video</string>
+    <string name="cd_previous_media">Previous memory</string>
+    <string name="cd_next_media">Next memory</string>
+    <string name="cd_qr_code">Share QR code</string>
+    <string name="cd_template_preview">Template preview</string>
+    <string name="cd_media_thumbnail">Captured memory thumbnail</string>
+</resources>

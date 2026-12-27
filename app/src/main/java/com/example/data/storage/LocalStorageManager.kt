@@ -1,0 +1,415 @@
+package com.example.data.storage
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.hardware.usb.UsbConstants
+import android.hardware.usb.UsbManager
+import android.net.Uri
+import android.os.StatFs
+import android.print.PrintAttributes
+import android.print.PrintManager
+import androidx.core.content.FileProvider
+import androidx.documentfile.provider.DocumentFile
+import com.example.data.model.AraySettings
+import com.example.data.model.StorageInfo
+import com.example.data.model.UsbCameraInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.security.MessageDigest
+
+class LocalStorageManager(private val context: Context) {
+
+    fun getRootDir(storagePath: String): File {
+        val dir = if (storagePath.isNotBlank()) File(storagePath) else {
+            File(context.getExternalFilesDir(null) ?: context.filesDir, "ARAY")
+        }
+        listOf("Events", "Templates", "Backgrounds", "Exports").forEach { sub ->
+            File(dir, sub).mkdirs()
+        }
+        return dir
+    }
+
+    fun ensureEventFolders(storagePath: String, eventCode: String): File {
+        val eventDir = File(File(getRootDir(storagePath), "Events"), eventCode)
+        listOf(
+            "Photos/Original",
+            "Photos/Edited",
+            "Photos/Prints",
+            "Photos/Thumbnails",
+            "Videos/Original",
+            "Videos/Edited",
+            "GIF",
+            "Boomerang",
+            "360",
+            "Metadata"
+        ).forEach { File(eventDir, it).mkdirs() }
+        return eventDir
+    }
+
+    fun getStorageInfo(storagePath: String): StorageInfo {
+        val dir = getRootDir(storagePath)
+        return runCatching {
+            val stat = StatFs(dir.absolutePath)
+            val total = stat.blockCountLong * stat.blockSizeLong
+            val free = stat.availableBlocksLong * stat.blockSizeLong
+            val used = (total - free).coerceAtLeast(0L)
+            val usedPct = if (total > 0L) (used.toFloat() / total.toFloat()) * 100f else 0f
+            val freeGb = free / (1024.0 * 1024.0 * 1024.0)
+            StorageInfo(
+                path = dir.absolutePath,
+                totalBytes = total,
+                usedBytes = used,
+                freeBytes = free,
+                usedPercent = usedPct,
+                warning = freeGb < 10.0 && freeGb >= 2.0,
+                critical = freeGb < 2.0
+            )
+        }.getOrDefault(StorageInfo(path = dir.absolutePath))
+    }
+
+    fun computeSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buf = ByteArray(8192)
+            var read = input.read(buf)
+            while (read > 0) {
+                digest.update(buf, 0, read)
+                read = input.read(buf)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    suspend fun saveBitmapWithThumbnail(
+        bitmap: Bitmap,
+        destFile: File,
+        thumbFile: File,
+        jpegQuality: Int
+    ): Pair<String, String> = withContext(Dispatchers.IO) {
+        destFile.parentFile?.mkdirs()
+        thumbFile.parentFile?.mkdirs()
+        FileOutputStream(destFile).use { out ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(50, 100), out)
+        }
+        val maxThumb = 480
+        val scale = (maxThumb.toFloat() / maxOf(bitmap.width, bitmap.height).coerceAtLeast(1)).coerceAtMost(1f)
+        val thumbW = (bitmap.width * scale).toInt().coerceAtLeast(1)
+        val thumbH = (bitmap.height * scale).toInt().coerceAtLeast(1)
+        val thumb = Bitmap.createScaledBitmap(bitmap, thumbW, thumbH, true)
+        FileOutputStream(thumbFile).use { out ->
+            thumb.compress(Bitmap.CompressFormat.JPEG, 78, out)
+        }
+        if (thumb !== bitmap) thumb.recycle()
+        val checksum = computeSha256(destFile)
+        destFile.absolutePath to checksum
+    }
+
+    suspend fun backupFileToSafFolder(
+        localFile: File,
+        treeUriString: String,
+        subFolderName: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val treeUri = Uri.parse(treeUriString)
+            val rootDoc = DocumentFile.fromTreeUri(context, treeUri)
+                ?: throw IllegalStateException("Cannot access selected backup folder.")
+            val targetDir = rootDoc.findFile(subFolderName)?.takeIf { it.isDirectory }
+                ?: rootDoc.createDirectory(subFolderName)
+                ?: rootDoc
+            val mime = when (localFile.extension.lowercase()) {
+                "png" -> "image/png"
+                "webp" -> "image/webp"
+                "mp4" -> "video/mp4"
+                "webm" -> "video/webm"
+                else -> "image/jpeg"
+            }
+            val existing = targetDir.findFile(localFile.name)
+            existing?.delete()
+            val docFile = targetDir.createFile(mime, localFile.name)
+                ?: throw IllegalStateException("Failed to create remote file in backup folder.")
+            context.contentResolver.openOutputStream(docFile.uri)?.use { out ->
+                FileInputStream(localFile).use { input ->
+                    input.copyTo(out)
+                }
+            } ?: throw IllegalStateException("Failed to write to backup folder.")
+            docFile.uri.toString()
+        }
+    }
+
+    fun scanUsbCameras(): List<UsbCameraInfo> {
+        val usbManager = context.getSystemService(Context.USB_SERVICE) as? UsbManager ?: return emptyList()
+        return usbManager.deviceList.values.mapNotNull { dev ->
+            var isVideo = false
+            var isPtp = false
+            for (i in 0 until dev.interfaceCount) {
+                val intf = dev.getInterface(i)
+                if (intf.interfaceClass == UsbConstants.USB_CLASS_VIDEO) isVideo = true
+                if (intf.interfaceClass == UsbConstants.USB_CLASS_STILL_IMAGE) isPtp = true
+            }
+            if (!isVideo && !isPtp) {
+                // Known camera vendors (Sony, Canon, Nikon, Fujifilm, Panasonic)
+                if (dev.vendorId in setOf(0x054C, 0x04A9, 0x04B0, 0x04CB, 0x04DA)) {
+                    isPtp = true
+                }
+            }
+            if (!isVideo && !isPtp) null else {
+                val vendorName = when (dev.vendorId) {
+                    0x054C -> "Sony"
+                    0x04A9 -> "Canon"
+                    0x04B0 -> "Nikon"
+                    0x04CB -> "Fujifilm"
+                    0x04DA -> "Panasonic"
+                    else -> dev.manufacturerName ?: "USB"
+                }
+                UsbCameraInfo(
+                    id = dev.deviceName,
+                    label = dev.productName ?: "$vendorName Camera (${dev.vendorId}:${dev.productId})",
+                    vendorName = vendorName,
+                    vendorId = dev.vendorId,
+                    productId = dev.productId,
+                    isPtp = isPtp
+                )
+            }
+        }
+    }
+
+    fun shareFile(file: File, shareText: String = "Shared from ARAY Photo Booth") {
+        if (!file.exists()) return
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val mime = when (file.extension.lowercase()) {
+            "mp4" -> "video/mp4"
+            "webm" -> "video/webm"
+            "png" -> "image/png"
+            else -> "image/jpeg"
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_TEXT, shareText)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(Intent.createChooser(intent, "Share ARAY Memory").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        })
+    }
+
+    fun printBitmap(activity: Activity, bitmap: Bitmap, jobName: String, settings: AraySettings) {
+        val printManager = activity.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
+        val processed = if (!settings.printColor) toGrayscale(bitmap) else bitmap
+        val mediaSize = when (settings.printPaperSize) {
+            "4x6" -> PrintAttributes.MediaSize.NA_INDEX_4X6
+            "5x7" -> PrintAttributes.MediaSize.NA_INDEX_5X8
+            "A4" -> PrintAttributes.MediaSize.ISO_A4
+            "A6" -> PrintAttributes.MediaSize.ISO_A6
+            "Letter" -> PrintAttributes.MediaSize.NA_LETTER
+            else -> PrintAttributes.MediaSize(
+                "custom",
+                "Custom",
+                (settings.printCustomWidth * 1000 / 25.4).toInt().coerceAtLeast(1000),
+                (settings.printCustomHeight * 1000 / 25.4).toInt().coerceAtLeast(1000)
+            )
+        }
+        val orientedSize = if (settings.printOrientation == "landscape") {
+            mediaSize.asLandscape()
+        } else {
+            mediaSize.asPortrait()
+        }
+        val colorMode = if (settings.printColor) PrintAttributes.COLOR_MODE_COLOR else PrintAttributes.COLOR_MODE_MONOCHROME
+        val attrs = PrintAttributes.Builder()
+            .setMediaSize(orientedSize)
+            .setColorMode(colorMode)
+            .build()
+
+        printManager.print(jobName, BitmapPrintAdapter(jobName, processed, settings.printFit == "cover"), attrs)
+    }
+
+    fun createTestPrintBitmap(): Bitmap {
+        val w = 1200
+        val h = 1800
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.parseColor("#0F0B1A"))
+        val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#D4AF37")
+            style = Paint.Style.STROKE
+            strokeWidth = 14f
+        }
+        canvas.drawRect(60f, 60f, w - 60f, h - 60f, border)
+        val innerBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#7B61A8")
+            style = Paint.Style.STROKE
+            strokeWidth = 4f
+        }
+        canvas.drawRect(96f, 96f, w - 96f, h - 96f, innerBorder)
+        val title = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#D4AF37")
+            textSize = 160f
+            textAlign = Paint.Align.CENTER
+            isFakeBoldText = true
+        }
+        canvas.drawText("ARAY", w / 2f, h * 0.42f, title)
+        val sub = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#CDB8E4")
+            textSize = 48f
+            textAlign = Paint.Align.CENTER
+        }
+        canvas.drawText("Are you Ready? and....Yapping!", w / 2f, h * 0.48f, sub)
+        val testLabel = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#EDEDF1")
+            textSize = 42f
+            textAlign = Paint.Align.CENTER
+        }
+        canvas.drawText("Test Print Page · Yap. Snap. Repeat.", w / 2f, h * 0.56f, testLabel)
+        val swatches = listOf("#7B61A8", "#D4AF37", "#C0C0C8", "#5FCF80", "#E45A5A")
+        val swatchW = 140f
+        val startX = (w - (swatches.size * swatchW + (swatches.size - 1) * 24f)) / 2f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        swatches.forEachIndexed { i, hex ->
+            paint.color = Color.parseColor(hex)
+            val left = startX + i * (swatchW + 24f)
+            canvas.drawRoundRect(left, h * 0.64f, left + swatchW, h * 0.64f + 90f, 16f, 16f, paint)
+        }
+        return bmp
+    }
+
+    private fun toGrayscale(src: Bitmap): Bitmap {
+        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val paint = Paint().apply {
+            colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
+        }
+        canvas.drawBitmap(src, 0f, 0f, paint)
+        return out
+    }
+
+    fun loadBitmap(path: String): Bitmap? = runCatching {
+        BitmapFactory.decodeFile(path)
+    }.getOrNull()
+
+    fun saveCustomTemplatePng(sourceUri: Uri, id: String, maxWidth: Int = 1080): Triple<String, Int, Int>? {
+        return runCatching {
+            val bytes = context.contentResolver.openInputStream(sourceUri)?.use { it.readBytes() } ?: return null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val origW = bounds.outWidth
+            val origH = bounds.outHeight
+            if (origW <= 0 || origH <= 0) return null
+            var sample = 1
+            while (origW / sample > maxWidth * 2) sample *= 2
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }) ?: return null
+            val scaled = if (decoded.width > maxWidth) {
+                val h = (decoded.height.toFloat() * maxWidth / decoded.width).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(decoded, maxWidth, h, true).also {
+                    if (it !== decoded) decoded.recycle()
+                }
+            } else decoded
+            val dir = File(context.filesDir, "custom_templates").apply { mkdirs() }
+            val outFile = File(dir, "$id.png")
+            FileOutputStream(outFile).use { out ->
+                scaled.compress(Bitmap.CompressFormat.PNG, 95, out)
+            }
+            val w = scaled.width
+            val h = scaled.height
+            scaled.recycle()
+            Triple(outFile.absolutePath, w, h)
+        }.getOrNull()
+    }
+}
+
+private class BitmapPrintAdapter(
+    private val jobName: String,
+    private val bitmap: Bitmap,
+    private val cover: Boolean
+) : android.print.PrintDocumentAdapter() {
+    private var printAttrs: PrintAttributes? = null
+
+    override fun onLayout(
+        oldAttributes: PrintAttributes?,
+        newAttributes: PrintAttributes,
+        cancellationSignal: android.os.CancellationSignal?,
+        callback: LayoutResultCallback,
+        extras: android.os.Bundle?
+    ) {
+        printAttrs = newAttributes
+        if (cancellationSignal?.isCanceled == true) {
+            callback.onLayoutCancelled()
+            return
+        }
+        val info = android.print.PrintDocumentInfo.Builder("$jobName.pdf")
+            .setContentType(android.print.PrintDocumentInfo.CONTENT_TYPE_PHOTO)
+            .setPageCount(1)
+            .build()
+        callback.onLayoutFinished(info, true)
+    }
+
+    override fun onWrite(
+        pages: Array<out android.print.PageRange>,
+        destination: android.os.ParcelFileDescriptor,
+        cancellationSignal: android.os.CancellationSignal?,
+        callback: WriteResultCallback
+    ) {
+        val attrs = printAttrs ?: return callback.onWriteFailed("Missing print attributes")
+        val doc = android.graphics.pdf.PdfDocument()
+        try {
+            val media = attrs.mediaSize ?: PrintAttributes.MediaSize.NA_INDEX_4X6
+            val pageW = (media.widthMils * 72 / 1000).coerceAtLeast(200)
+            val pageH = (media.heightMils * 72 / 1000).coerceAtLeast(200)
+            val pageInfo = android.graphics.pdf.PdfDocument.PageInfo.Builder(pageW, pageH, 1).create()
+            val page = doc.startPage(pageInfo)
+            val canvas = page.canvas
+            canvas.drawColor(Color.WHITE)
+
+            val srcRatio = bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1)
+            val dstRatio = pageW.toFloat() / pageH.coerceAtLeast(1)
+            val dstRect = android.graphics.RectF(0f, 0f, pageW.toFloat(), pageH.toFloat())
+            val srcRect = if (cover) {
+                if (srcRatio > dstRatio) {
+                    val sw = (bitmap.height * dstRatio).toInt()
+                    val sx = (bitmap.width - sw) / 2
+                    android.graphics.Rect(sx, 0, sx + sw, bitmap.height)
+                } else {
+                    val sh = (bitmap.width / dstRatio).toInt()
+                    val sy = (bitmap.height - sh) / 2
+                    android.graphics.Rect(0, sy, bitmap.width, sy + sh)
+                }
+            } else {
+                if (srcRatio > dstRatio) {
+                    val dh = pageW / srcRatio
+                    val top = (pageH - dh) / 2f
+                    dstRect.set(0f, top, pageW.toFloat(), top + dh)
+                } else {
+                    val dw = pageH * srcRatio
+                    val left = (pageW - dw) / 2f
+                    dstRect.set(left, 0f, left + dw, pageH.toFloat())
+                }
+                android.graphics.Rect(0, 0, bitmap.width, bitmap.height)
+            }
+            canvas.drawBitmap(bitmap, srcRect, dstRect, Paint(Paint.FILTER_BITMAP_FLAG))
+            doc.finishPage(page)
+            FileOutputStream(destination.fileDescriptor).use { out ->
+                doc.writeTo(out)
+            }
+            callback.onWriteFinished(arrayOf(android.print.PageRange.ALL_PAGES))
+        } catch (e: Exception) {
+            callback.onWriteFailed(e.message)
+        } finally {
+            doc.close()
+        }
+    }
+}

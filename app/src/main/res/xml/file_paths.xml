@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="aray_files" path="." />
+    <external-files-path name="aray_external" path="." />
+    <cache-path name="aray_cache" path="." />
+</paths>
