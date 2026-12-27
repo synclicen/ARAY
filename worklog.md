@@ -43,3 +43,18 @@ Yang dilakukan sesi ini (permintaan: "push, commit, and deploy terbaru"):
 Catatan: kode native app TIDAK disentuh (kepemilikan sesi AI Studio yang
 mengembangkannya; disiplin no-improvisation tetap berlaku). Sesi ini hanya
 menyiapkan commit/push/deploy.
+
+### BUILD RESULT (android-native-v1.0.0)
+- Run 52130963909: **SUCCESS** — assembleDebug 3m16s + assembleRelease 2m24s,
+  compile Kotlin lolos, hanya warning deprecation icon (tidak fatal).
+- Run pertama (52130238376) gagal: `Keystore file app/release.keystore not
+  found` — patch `file("release.keystore")` di module scope resolve ke `app/`;
+  diperbaiki jadi `file("${rootDir}/release.keystore")` (commit 953ed29),
+  tag dihapus dan di-push ulang.
+- Release APK di-sign keystore permanen (V2 signer CN=ARAY, Jakarta — keystore
+  yang sama dengan era Capacitor) → update antar-rilis native tidak perlu
+  uninstall. Debug APK di-sign debug keystore standar.
+- Assets:
+  - ARAY-Android-Native-1.0.0-release.apk (70.4 MB)
+  - ARAY-Android-Native-1.0.0-debug.apk (78.9 MB)
+  - https://github.com/synclicen/ARAY/releases/tag/android-native-v1.0.0
