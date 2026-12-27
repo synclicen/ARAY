@@ -1,0 +1,731 @@
+     1→     1→package com.example.camera;
+     2→     2→final class SonyUsbPtpController$startLiveviewPolling$1 extends kotlin.coroutines.jvm.internal.SuspendLambda implements kotlin.jvm.functions.Function2 {
+     3→     3→    final synthetic kotlin.jvm.functions.Function1 $onLog;
+     4→     4→    int I$0;
+     5→     5→    int I$1;
+     6→     6→    int I$2;
+     7→     7→    int I$3;
+     8→     8→    long J$0;
+     9→     9→    private synthetic Object L$0;
+    10→    10→    Object L$1;
+    11→    11→    Object L$2;
+    12→    12→    Object L$3;
+    13→    13→    Object L$4;
+    14→    14→    int label;
+    15→    15→    final synthetic com.example.camera.SonyUsbPtpController this$0;
+    16→    16→
+    17→    17→    SonyUsbPtpController$startLiveviewPolling$1(com.example.camera.SonyUsbPtpController p2, kotlin.jvm.functions.Function1 p3, kotlin.coroutines.Continuation p4)
+    18→    18→    {
+    19→    19→        this.this$0 = p2;
+    20→    20→        this.$onLog = p3;
+    21→    21→        super(2, p4);
+    22→    22→        return;
+    23→    23→    }
+    24→    24→
+    25→    25→    public final kotlin.coroutines.Continuation create(Object p4, kotlin.coroutines.Continuation p5)
+    26→    26→    {
+    27→    27→        kotlin.coroutines.Continuation v0_1 = new com.example.camera.SonyUsbPtpController$startLiveviewPolling$1(this.this$0, this.$onLog, p5);
+    28→    28→        v0_1.L$0 = p4;
+    29→    29→        return ((kotlin.coroutines.Continuation) v0_1);
+    30→    30→    }
+    31→    31→
+    32→    32→    public bridge synthetic Object invoke(Object p2, Object p3)
+    33→    33→    {
+    34→    34→        return this.invoke(((kotlinx.coroutines.CoroutineScope) p2), ((kotlin.coroutines.Continuation) p3));
+    35→    35→    }
+    36→    36→
+    37→    37→    public final Object invoke(kotlinx.coroutines.CoroutineScope p3, kotlin.coroutines.Continuation p4)
+    38→    38→    {
+    39→    39→        return ((com.example.camera.SonyUsbPtpController$startLiveviewPolling$1) this.create(p3, p4)).invokeSuspend(kotlin.Unit.INSTANCE);
+    40→    40→    }
+    41→    41→
+    42→    42→    public final Object invokeSuspend(Object p36)
+    43→    43→    {
+    44→    44→        try {
+    45→    45→            kotlinx.coroutines.flow.MutableStateFlow v1_0;
+    46→    46→            int v0_2;
+    47→    47→            long v14_4;
+    48→    48→            kotlinx.coroutines.flow.MutableStateFlow v1_13;
+    49→    49→            int v13_1;
+    50→    50→            int v10_1;
+    51→    51→            Throwable v4_0;
+    52→    52→            long v14_6;
+    53→    53→            int v0_7;
+    54→    54→            int v13_3;
+    55→    55→            kotlinx.coroutines.flow.MutableStateFlow v1_7;
+    56→    56→            int v5_1;
+    57→    57→            int v0_23;
+    58→    58→            int v0_24;
+    59→    59→            long v11_0;
+    60→    60→            int v6_1;
+    61→    61→            int v10_0;
+    62→    62→            long v19_0;
+    63→    63→            int v7_8;
+    64→    64→            long v9_0;
+    65→    65→            long v8_0;
+    66→    66→            int v3_14;
+    67→    67→            Throwable v4_4;
+    68→    68→            int v3_1;
+    69→    69→            long v8_3;
+    70→    70→            Throwable v4_5;
+    71→    71→            int v3_2;
+    72→    72→            int v0_3;
+    73→    73→            Throwable v4_6;
+    74→    74→            Throwable v12_0;
+    75→    75→            kotlinx.coroutines.flow.MutableStateFlow v2_0;
+    76→    76→            int v7_0;
+    77→    77→            kotlinx.coroutines.flow.MutableStateFlow v1_14;
+    78→    78→            v1_0 = this;
+    79→    79→            v2_0 = ((kotlinx.coroutines.CoroutineScope) this.L$0);
+    80→    80→            v0_3 = kotlin.coroutines.intrinsics.IntrinsicsKt.getCOROUTINE_SUSPENDED();
+    81→    81→            Throwable v4_1 = 0;
+    82→    82→            int v6_0 = 1;
+    83→    83→            switch (this.label) {
+    84→    84→                case 0:
+    85→    85→                    kotlin.ResultKt.throwOnFailure(p36);
+    86→    86→                    com.example.camera.SonyUsbPtpController.access$get_isStreaming$p(this.this$0).setValue(kotlin.coroutines.jvm.internal.Boxing.boxBoolean(1));
+    87→    87→                    com.example.camera.SonyUsbPtpController.access$get_exposure$p(this.this$0).setValue(com.example.data.model.CameraExposureInfo.copy$default(((com.example.data.model.CameraExposureInfo) com.example.camera.SonyUsbPtpController.access$get_exposure$p(this.this$0).getValue()), 0, 0, 0, 0, 0, 0, 0, "Meminta frame Live View dari Sony A7...", 127, 0));
+    88→    88→                    int v7_7 = android.os.SystemClock.elapsedRealtime();
+    89→    89→                    v10_0 = -1;
+    90→    90→                    long v11_7 = new kotlin.jvm.internal.Ref$BooleanRef();
+    91→    91→                    v11_7.element = 1;
+    92→    92→                    v7_0 = 0;
+    93→    93→                    v8_0 = v7_7;
+    94→    94→                    v12_0 = this;
+    95→    95→                    v13_3 = v11_7;
+    96→    96→                    v11_0 = 0;
+    97→    97→                    v3_2 = v2_0;
+    98→    98→                    v2_0 = p36;
+    99→    99→                    if (!kotlinx.coroutines.JobKt.isActive(v12_0.getContext())) {
+   100→   100→                        com.example.camera.SonyUsbPtpController.access$get_isStreaming$p(v12_0.this$0).setValue(kotlin.coroutines.jvm.internal.Boxing.boxBoolean(0));
+   101→   101→                        return kotlin.Unit.INSTANCE;
+   102→   102→                    } else {
+   103→   103→                        if (!com.example.camera.SonyUsbPtpController.access$isCapturingPhoto$p(v12_0.this$0)) {
+   104→   104→                            int v5_2 = v12_0.this$0;
+   105→   105→                            v14_6 = com.example.camera.SonyUsbPtpController.access$getIoMutex$p(v12_0.this$0);
+   106→   106→                            int v6_3 = ((kotlin.coroutines.Continuation) v12_0);
+   107→   107→                            v12_0.L$0 = v3_2;
+   108→   108→                            v12_0.L$1 = v13_3;
+   109→   109→                            v12_0.L$2 = v14_6;
+   110→   110→                            v12_0.L$3 = v5_2;
+   111→   111→                            v12_0.I$0 = v11_0;
+   112→   112→                            v12_0.J$0 = v8_0;
+   113→   113→                            v12_0.I$1 = v7_0;
+   114→   114→                            v12_0.I$2 = v10_0;
+   115→   115→                            v12_0.label = 2;
+   116→   116→                            if (v14_6.lock(0, v6_3) != v0_3) {
+   117→   117→                                long v33_0 = v8_0;
+   118→   118→                                v8_0 = v7_0;
+   119→   119→                                v7_0 = v10_0;
+   120→   120→                                v9_0 = v33_0;
+   121→   121→                                v19_0 = v5_2;
+   122→   122→                                v5_1 = 0;
+   123→   123→                                v4_5 = v3_2;
+   124→   124→                                v3_1 = v0_3;
+   125→   125→                                try {
+   126→   126→                                    int v0_22;
+   127→   127→                                    if (!com.example.camera.SonyUsbPtpController.access$isCapturingPhoto$p(v19_0)) {
+   128→   128→                                        try {
+   129→   129→                                            if (!v13_3.element) {
+   130→   130→                                                int v0_21 = com.example.camera.SonyUsbPtpController.sendCommandAndReceive$default(v19_0, 4105, new int[] {-16382, -16382}), 1800, 0, 8, 0);
+   131→   131→                                                int v0_19 = kotlin.Result.constructor-impl(v0_21);
+   132→   132→                                            } else {
+   133→   133→                                                try {
+   134→   134→                                                    int v0 = v4_5;
+   135→   135→                                                    int v20_1 = com.example.camera.SonyUsbPtpController.sendCommandAndReceive$default(v19_0, 4104, new int[] {-16382, -16382}), 1000, 0, 8, 0);
+   136→   136→                                                    int v0_13 = kotlin.Result.constructor-impl(v20_1);
+   137→   137→                                                } catch (int v0_14) {
+   138→   138→                                                    v0_13 = kotlin.Result.constructor-impl(kotlin.ResultKt.createFailure(v0_14));
+   139→   139→                                                }
+   140→   140→                                                if (kotlin.Result.isFailure-impl(v0_13)) {
+   141→   141→                                                    v0_13 = 0;
+   142→   142→                                                }
+   143→   143→                                                int v0_16 = ((com.example.camera.SonyUsbPtpController$PtpResult) v0_13);
+   144→   144→                                                if ((v0_16 != 0) && (v0_16.getResponseCode() != 8197)) {
+   145→   145→                                                } else {
+   146→   146→                                                    v13_3.element = 0;
+   147→   147→                                                }
+   148→   148→                                            }
+   149→   149→                                        } catch (int v0_17) {
+   150→   150→                                            v0_19 = kotlin.Result.constructor-impl(kotlin.ResultKt.createFailure(v0_17));
+   151→   151→                                        }
+   152→   152→                                        v0_22 = kotlin.Result.box-impl(v0_19);
+   153→   153→                                    } else {
+   154→   154→                                        v0_22 = 0;
+   155→   155→                                    }
+   156→   156→                                } catch (int v0_20) {
+   157→   157→                                    v14_6.unlock(v5_1);
+   158→   158→                                    throw v0_20;
+   159→   159→                                }
+   160→   160→                                try {
+   161→   161→                                    kotlinx.coroutines.flow.MutableStateFlow v1_10;
+   162→   162→                                    v14_6.unlock(v5_1);
+   163→   163→                                } catch (int v0_1) {
+   164→   164→                                    int v3 = v7_0;
+   165→   165→                                    long v8 = v9_0;
+   166→   166→                                    try {
+   167→   167→                                        throw v0_1;
+   168→   168→                                    } catch (int v0_4) {
+   169→   169→                                    }
+   170→   170→                                } catch (int v0_4) {
+   171→   171→                                    v3 = v7_0;
+   172→   172→                                    v8 = v9_0;
+   173→   173→                                }
+   174→   174→                                if (v0_22 == 0) {
+   175→   175→                                    v1_10 = 0;
+   176→   176→                                } else {
+   177→   177→                                    try {
+   178→   178→                                        kotlinx.coroutines.flow.MutableStateFlow v1_11 = v0_22.unbox-impl();
+   179→   179→                                    } catch (int v0_1) {
+   180→   180→                                        int v7 = v8_0;
+   181→   181→                                        int v10 = v11_0;
+   182→   182→                                    } catch (int v0_4) {
+   183→   183→                                        v7 = v8_0;
+   184→   184→                                        v10 = v11_0;
+   185→   185→                                    }
+   186→   186→                                    if (kotlin.Result.isFailure-impl(v1_11)) {
+   187→   187→                                        v1_11 = 0;
+   188→   188→                                    }
+   189→   189→                                    v1_10 = ((com.example.camera.SonyUsbPtpController$PtpResult) v1_11);
+   190→   190→                                }
+   191→   191→                                if (v0_22 != 0) {
+   192→   192→                                    v14_4 = v1_10;
+   193→   193→                                    p36 = v2_0;
+   194→   194→                                    if ((v14_4 != 0) && (v14_4.getResponseCode() == 8193)) {
+   195→   195→                                        kotlinx.coroutines.flow.MutableStateFlow v2_5;
+   196→   196→                                        if (v14_4.getData().length != 0) {
+   197→   197→                                            v2_5 = 0;
+   198→   198→                                        } else {
+   199→   199→                                            v2_5 = 1;
+   200→   200→                                        }
+   201→   201→                                        if (v2_5 == null) {
+   202→   202→                                            kotlinx.coroutines.flow.MutableStateFlow v2_11 = com.example.camera.SonyUsbPtpController.access$extractEmbeddedJpeg(v12_0.this$0, v14_4.getData());
+   203→   203→                                            if (v2_11 != null) {
+   204→   204→                                                int v5_12;
+   205→   205→                                                if (v2_11.length != 0) {
+   206→   206→                                                    v5_12 = 0;
+   207→   207→                                                } else {
+   208→   208→                                                    v5_12 = 1;
+   209→   209→                                                }
+   210→   210→                                                if (v5_12 == 0) {
+   211→   211→                                                    kotlinx.coroutines.flow.MutableStateFlow v1_29 = android.graphics.BitmapFactory.decodeByteArray(v2_11, 0, v2_11.length);
+   212→   212→                                                    if (v1_29 == null) {
+   213→   213→                                                        kotlinx.coroutines.flow.MutableStateFlow v17 = v2_11;
+   214→   214→                                                        v1_14 = p36;
+   215→   215→                                                        v2_0 = v4_5;
+   216→   216→                                                        v4_4 = v13_3;
+   217→   217→                                                        v13_1 = v0_22;
+   218→   218→                                                        v0_3 = v3_1;
+   219→   219→                                                        v3_14 = v7_0;
+   220→   220→                                                        v7_0 = v8_0;
+   221→   221→                                                        v8_0 = v9_0;
+   222→   222→                                                        v10_1 = v11_0;
+   223→   223→                                                        v11_0 = v14_4;
+   224→   224→                                                        try {
+   225→   225→                                                            int v5_28 = ((kotlin.coroutines.Continuation) v12_0);
+   226→   226→                                                            v12_0.L$0 = v2_0;
+   227→   227→                                                            v12_0.L$1 = v4_4;
+   228→   228→                                                            v12_0.L$2 = kotlin.coroutines.jvm.internal.SpillingKt.nullOutSpilledVariable(v13_1);
+   229→   229→                                                            v12_0.L$3 = kotlin.coroutines.jvm.internal.SpillingKt.nullOutSpilledVariable(v11_0);
+   230→   230→                                                            v6_1 = 0;
+   231→   231→                                                            v12_0.L$4 = 0;
+   232→   232→                                                            v12_0.I$0 = v10_1;
+   233→   233→                                                            v12_0.J$0 = v8_0;
+   234→   234→                                                            v12_0.I$1 = v7_0;
+   235→   235→                                                            v12_0.I$2 = v3_14;
+   236→   236→                                                            v12_0.label = 8;
+   237→   237→                                                        } catch (int v0_1) {
+   238→   238→                                                            Throwable v4 = v2_0;
+   239→   239→                                                        } catch (int v0_4) {
+   240→   240→                                                            v4 = v2_0;
+   241→   241→                                                        }
+   242→   242→                                                        if (kotlinx.coroutines.DelayKt.delay(25, v5_28) != v0_3) {
+   243→   243→                                                            long v33_1 = v2_0;
+   244→   244→                                                            v2_0 = v1_14;
+   245→   245→                                                            v1_0 = v10_1;
+   246→   246→                                                            v10_0 = v3_14;
+   247→   247→                                                            v3_2 = v33_1;
+   248→   248→                                                            v13_3 = v4_4;
+   249→   249→                                                            v4_6 = v12_0;
+   250→   250→                                                            v11_0 = v1_0;
+   251→   251→                                                            v12_0 = v4_6;
+   252→   252→                                                            v4_1 = v6_1;
+   253→   253→                                                            v6_0 = 1;
+   254→   254→                                                        } else {
+   255→   255→                                                            return v0_3;
+   256→   256→                                                        }
+   257→   257→                                                    } else {
+   258→   258→                                                        try {
+   259→   259→                                                            com.example.camera.SonyUsbPtpController.access$get_liveFrame$p(v12_0.this$0).setValue(v1_29);
+   260→   260→                                                            v7_0 = (v11_0 + 1);
+   261→   261→                                                            try {
+   262→   262→                                                                long v19_5 = android.os.SystemClock.elapsedRealtime();
+   263→   263→                                                            } catch (int v0_1) {
+   264→   264→                                                                v3 = -1;
+   265→   265→                                                                v10 = v7_0;
+   266→   266→                                                            } catch (int v0_4) {
+   267→   267→                                                                v3 = -1;
+   268→   268→                                                                v10 = v7_0;
+   269→   269→                                                            }
+   270→   270→                                                            if ((v19_5 - v9_0) < 1000) {
+   271→   271→                                                                StringBuilder v15_12;
+   272→   272→                                                                long v21_5 = v1_29;
+   273→   273→                                                                if (((CharSequence) ((com.example.data.model.CameraExposureInfo) com.example.camera.SonyUsbPtpController.access$get_exposure$p(v12_0.this$0).getValue()).getLiveViewHint()).length() <= 0) {
+   274→   274→                                                                    v15_12 = 0;
+   275→   275→                                                                } else {
+   276→   276→                                                                    v15_12 = 1;
+   277→   277→                                                                }
+   278→   278→                                                                if (v15_12 != null) {
+   279→   279→                                                                    com.example.camera.SonyUsbPtpController.access$get_exposure$p(v12_0.this$0).setValue(com.example.data.model.CameraExposureInfo.copy$default(((com.example.data.model.CameraExposureInfo) com.example.camera.SonyUsbPtpController.access$get_exposure$p(v12_0.this$0).getValue()), 0, 0, 0, 0, 0, 0, new StringBuilder().append(v21_5.getWidth()).append("\u00d7").append(v21_5.getHeight()).toString(), "", 63, 0));
+   280→   280→                                                                }
+   281→   281→                                                                v1_14 = p36;
+   282→   282→                                                                v2_0 = v4_5;
+   283→   283→                                                                v8_0 = v9_0;
+   284→   284→                                                                v4_4 = v13_3;
+   285→   285→                                                                v11_0 = v14_4;
+   286→   286→                                                                v13_1 = v0_22;
+   287→   287→                                                                v0_3 = v3_1;
+   288→   288→                                                                v3_14 = -1;
+   289→   289→                                                                v10_1 = v7_0;
+   290→   290→                                                                v7_0 = 0;
+   291→   291→                                                            } else {
+   292→   292→                                                                long v21_6 = v1_29;
+   293→   293→                                                                kotlinx.coroutines.flow.MutableStateFlow v1_42 = ((int) ((((long) v7_0) * 1000) / (v19_5 - v9_0)));
+   294→   294→                                                                kotlinx.coroutines.flow.MutableStateFlow v2_22 = com.example.camera.SonyUsbPtpController.access$get_exposure$p(v12_0.this$0);
+   295→   295→                                                                v2_22.setValue(com.example.data.model.CameraExposureInfo.copy$default(((com.example.data.model.CameraExposureInfo) com.example.camera.SonyUsbPtpController.access$get_exposure$p(v12_0.this$0).getValue()), 0, 0, 0, 0, 0, v1_42, new StringBuilder().append(v21_6.getWidth()).append("\u00d7").append(v21_6.getHeight()).toString(), "", 31, 0));
+   296→   296→                                                                v10_1 = 0;
+   297→   297→                                                                v2_0 = v4_5;
+   298→   298→                                                                v8_0 = v19_5;
+   299→   299→                                                                v4_4 = v13_3;
+   300→   300→                                                                v11_0 = v14_4;
+   301→   301→                                                                v1_14 = p36;
+   302→   302→                                                                v13_1 = v0_22;
+   303→   303→                                                                v0_3 = v3_1;
+   304→   304→                                                                v7_0 = 0;
+   305→   305→                                                                v3_14 = -1;
+   306→   306→                                                            }
+   307→   307→                                                        } catch (int v0_1) {
+   308→   308→                                                            v7 = 0;
+   309→   309→                                                            v8 = v9_0;
+   310→   310→                                                        } catch (int v0_4) {
+   311→   311→                                                            v7 = 0;
+   312→   312→                                                            v8 = v9_0;
+   313→   313→                                                        }
+   314→   314→                                                    }
+   315→   315→                                                }
+   316→   316→                                            }
+   317→   317→                                            kotlinx.coroutines.flow.MutableStateFlow v17_1 = v2_11;
+   318→   318→                                            kotlinx.coroutines.flow.MutableStateFlow v2_12 = (v8_0 + 1);
+   319→   319→                                            try {
+   320→   320→                                                if ((v2_12 == 5) || ((v2_12 % 25) == 0)) {
+   321→   321→                                                    int v27_1 = new StringBuilder().append("Frame diterima (").append(v14_4.getData().length).append("B) namun marker JPEG tidak ditemukan.").toString();
+   322→   322→                                                    int v6_32 = v27_1;
+   323→   323→                                                    com.example.camera.SonyUsbPtpController.access$get_exposure$p(v12_0.this$0).setValue(com.example.data.model.CameraExposureInfo.copy$default(((com.example.data.model.CameraExposureInfo) com.example.camera.SonyUsbPtpController.access$get_exposure$p(v12_0.this$0).getValue()), 0, 0, 0, 0, 0, 0, 0, v27_1, 127, 0));
+   324→   324→                                                    v12_0.$onLog.invoke(v6_32);
+   325→   325→                                                }
+   326→   326→                                            } catch (int v0_1) {
+   327→   327→                                                v8 = v9_0;
+   328→   328→                                                v7 = v2_12;
+   329→   329→                                            } catch (int v0_4) {
+   330→   330→                                                v8 = v9_0;
+   331→   331→                                                v7 = v2_12;
+   332→   332→                                            }
+   333→   333→                                            kotlinx.coroutines.flow.MutableStateFlow v1_26 = ((kotlin.coroutines.Continuation) v12_0);
+   334→   334→                                            v12_0.L$0 = v4_5;
+   335→   335→                                            v12_0.L$1 = v13_3;
+   336→   336→                                            v12_0.L$2 = kotlin.coroutines.jvm.internal.SpillingKt.nullOutSpilledVariable(v0_22);
+   337→   337→                                            v12_0.L$3 = kotlin.coroutines.jvm.internal.SpillingKt.nullOutSpilledVariable(v14_4);
+   338→   338→                                            v12_0.L$4 = kotlin.coroutines.jvm.internal.SpillingKt.nullOutSpilledVariable(v17_1);
+   339→   339→                                            v12_0.I$0 = v11_0;
+   340→   340→                                            v12_0.J$0 = v9_0;
+   341→   341→                                            v12_0.I$1 = v2_12;
+   342→   342→                                            v12_0.I$2 = v7_0;
+   343→   343→                                            v12_0.label = 4;
+   344→   344→                                            if (kotlinx.coroutines.DelayKt.delay(50, v1_26) != v3_1) {
+   345→   345→                                                v1_7 = v2_12;
+   346→   346→                                                v2_0 = v4_5;
+   347→   347→                                                v8_0 = v9_0;
+   348→   348→                                                v10_1 = v11_0;
+   349→   349→                                                v4_4 = v13_3;
+   350→   350→                                                v13_1 = v0_22;
+   351→   351→                                                v0_7 = p36;
+   352→   352→                                                v1_14 = v0_7;
+   353→   353→                                                v0_3 = v3_1;
+   354→   354→                                                v3_14 = v7_0;
+   355→   355→                                                v7_0 = v1_7;
+   356→   356→                                                v11_0 = v14_4;
+   357→   357→                                            } else {
+   358→   358→                                                return v3_1;
+   359→   359→                                            }
+   360→   360→                                        }
+   361→   361→                                    }
+   362→   362→                                    if ((v14_4 == 0) || (v14_4.getResponseCode() != 8217)) {
+   363→   363→                                        kotlinx.coroutines.flow.MutableStateFlow v2_7;
+   364→   364→                                        v1_14 = (v8_0 + 1);
+   365→   365→                                        if (v14_4 == 0) {
+   366→   366→                                            v2_7 = -1;
+   367→   367→                                        } else {
+   368→   368→                                            v2_7 = v14_4.getResponseCode();
+   369→   369→                                        }
+   370→   370→                                        if ((v2_7 == v7_0) || ((v1_14 != 3) && ((v1_14 % 20) != 0))) {
+   371→   371→                                            int v5_6 = v7_0;
+   372→   372→                                        } else {
+   373→   373→                                            int v6_12;
+   374→   374→                                            v5_6 = v2_7;
+   375→   375→                                            if (v14_4 == 0) {
+   376→   376→                                                int v6_9;
+   377→   377→                                                int v6_8 = kotlin.Result.exceptionOrNull-impl(v0_22.unbox-impl());
+   378→   378→                                                if (v6_8 == 0) {
+   379→   379→                                                    v6_9 = "timeout";
+   380→   380→                                                } else {
+   381→   381→                                                    v6_9 = v6_8.getMessage();
+   382→   382→                                                    if (v6_9 == 0) {
+   383→   383→                                                    }
+   384→   384→                                                }
+   385→   385→                                                v6_12 = new StringBuilder().append("Live View menunggu respons (").append(v6_9).append(").").toString();
+   386→   386→                                            } else {
+   387→   387→                                                int v6_15 = Integer.toString(v2_7, kotlin.text.CharsKt.checkRadix(16));
+   388→   388→                                                kotlin.jvm.internal.Intrinsics.checkNotNullExpressionValue(v6_15, "toString(...)");
+   389→   389→                                                int v6_16 = v6_15.toUpperCase(java.util.Locale.ROOT);
+   390→   390→                                                kotlin.jvm.internal.Intrinsics.checkNotNullExpressionValue(v6_16, "toUpperCase(...)");
+   391→   391→                                                v6_12 = new StringBuilder().append("Live View respons 0x").append(v6_16).append(". Pastikan layar kamera aktif & mode Foto (bukan Playback).").toString();
+   392→   392→                                            }
+   393→   393→                                            int v27_0 = v6_12;
+   394→   394→                                            long v8_6 = v27_0;
+   395→   395→                                            com.example.camera.SonyUsbPtpController.access$get_exposure$p(v12_0.this$0).setValue(com.example.data.model.CameraExposureInfo.copy$default(((com.example.data.model.CameraExposureInfo) com.example.camera.SonyUsbPtpController.access$get_exposure$p(v12_0.this$0).getValue()), 0, 0, 0, 0, 0, 0, 0, v27_0, 127, 0));
+   396→   396→                                            v12_0.$onLog.invoke(v8_6);
+   397→   397→                                        }
+   398→   398→                                        if (v1_14 < 15) {
+   399→   399→                                            int v6_24 = ((kotlin.coroutines.Continuation) v12_0);
+   400→   400→                                            v12_0.L$0 = v4_5;
+   401→   401→                                            v12_0.L$1 = v13_3;
+   402→   402→                                            v12_0.L$2 = kotlin.coroutines.jvm.internal.SpillingKt.nullOutSpilledVariable(v0_22);
+   403→   403→                                            v12_0.L$3 = kotlin.coroutines.jvm.internal.SpillingKt.nullOutSpilledVariable(v14_4);
+   404→   404→                                            v12_0.I$0 = v11_0;
+   405→   405→                                            v12_0.J$0 = v9_0;
+   406→   406→                                            v12_0.I$1 = v1_14;
+   407→   407→                                            v12_0.I$2 = v5_6;
+   408→   408→                                            v12_0.I$3 = v2_7;
+   409→   409→                                            v12_0.label = 7;
+   410→   410→                                            if (kotlinx.coroutines.DelayKt.delay(70, v6_24) != v3_1) {
+   411→   411→                                                v8_3 = v1_14;
+   412→   412→                                                v2_0 = v4_5;
+   413→   413→                                                v7_8 = v5_6;
+   414→   414→                                                v4_4 = v13_3;
+   415→   415→                                                v13_1 = v0_22;
+   416→   416→                                                v0_23 = p36;
+   417→   417→                                                v1_14 = v0_23;
+   418→   418→                                                v0_3 = v3_1;
+   419→   419→                                                v3_14 = v7_8;
+   420→   420→                                                v7_0 = v8_3;
+   421→   421→                                                v8_0 = v9_0;
+   422→   422→                                                v10_1 = v11_0;
+   423→   423→                                                v11_0 = v14_4;
+   424→   424→                                            } else {
+   425→   425→                                                return v3_1;
+   426→   426→                                            }
+   427→   427→                                        } else {
+   428→   428→                                            int v6_27 = com.example.camera.SonyUsbPtpController.access$getConnection$p(v12_0.this$0);
+   429→   429→                                            if (v6_27 != 0) {
+   430→   430→                                                int v7_28 = v12_0.this$0;
+   431→   431→                                                StringBuilder v15_10 = com.example.camera.SonyUsbPtpController.access$getEpIn$p(v7_28);
+   432→   432→                                                if (v15_10 != null) {
+   433→   433→                                                    com.example.camera.SonyUsbPtpController.access$clearEndpointHalt(v7_28, v6_27, v15_10);
+   434→   434→                                                }
+   435→   435→                                            }
+   436→   436→                                            int v6_29 = ((kotlin.coroutines.Continuation) v12_0);
+   437→   437→                                            v12_0.L$0 = v4_5;
+   438→   438→                                            v12_0.L$1 = v13_3;
+   439→   439→                                            v12_0.L$2 = kotlin.coroutines.jvm.internal.SpillingKt.nullOutSpilledVariable(v0_22);
+   440→   440→                                            v12_0.L$3 = kotlin.coroutines.jvm.internal.SpillingKt.nullOutSpilledVariable(v14_4);
+   441→   441→                                            v12_0.I$0 = v11_0;
+   442→   442→                                            v12_0.J$0 = v9_0;
+   443→   443→                                            v12_0.I$1 = v1_14;
+   444→   444→                                            v12_0.I$2 = v5_6;
+   445→   445→                                            v12_0.I$3 = v2_7;
+   446→   446→                                            v12_0.label = 6;
+   447→   447→                                            if (kotlinx.coroutines.DelayKt.delay(250, v6_29) != v3_1) {
+   448→   448→                                                v1_14 = v2_7;
+   449→   449→                                                v2_0 = v4_5;
+   450→   450→                                                v7_8 = v5_6;
+   451→   451→                                                v4_4 = v13_3;
+   452→   452→                                                v13_1 = v0_22;
+   453→   453→                                                v0_24 = p36;
+   454→   454→                                                v1_14 = v0_24;
+   455→   455→                                                v0_3 = v3_1;
+   456→   456→                                                v3_14 = v7_8;
+   457→   457→                                                v8_0 = v9_0;
+   458→   458→                                                v10_1 = v11_0;
+   459→   459→                                                v11_0 = v14_4;
+   460→   460→                                                v7_0 = 0;
+   461→   461→                                            } else {
+   462→   462→                                                return v3_1;
+   463→   463→                                            }
+   464→   464→                                        }
+   465→   465→                                    } else {
+   466→   466→                                        kotlinx.coroutines.flow.MutableStateFlow v2_9 = ((kotlin.coroutines.Continuation) v12_0);
+   467→   467→                                        v12_0.L$0 = v4_5;
+   468→   468→                                        v12_0.L$1 = v13_3;
+   469→   469→                                        v12_0.L$2 = kotlin.coroutines.jvm.internal.SpillingKt.nullOutSpilledVariable(v0_22);
+   470→   470→                                        v12_0.L$3 = kotlin.coroutines.jvm.internal.SpillingKt.nullOutSpilledVariable(v14_4);
+   471→   471→                                        v12_0.I$0 = v11_0;
+   472→   472→                                        v12_0.J$0 = v9_0;
+   473→   473→                                        v12_0.I$1 = v8_0;
+   474→   474→                                        v12_0.I$2 = v7_0;
+   475→   475→                                        v12_0.label = 5;
+   476→   476→                                        if (kotlinx.coroutines.DelayKt.delay(110, v2_9) != v3_1) {
+   477→   477→                                            v1_0 = v0_22;
+   478→   478→                                            v2_0 = v4_5;
+   479→   479→                                            v0_2 = p36;
+   480→   480→                                            v4_4 = v13_3;
+   481→   481→                                            v13_1 = v1_0;
+   482→   482→                                            v1_14 = v0_2;
+   483→   483→                                            v0_3 = v3_1;
+   484→   484→                                            v3_14 = v7_0;
+   485→   485→                                            v7_0 = v8_0;
+   486→   486→                                            v8_0 = v9_0;
+   487→   487→                                            v10_1 = v11_0;
+   488→   488→                                            v11_0 = v14_4;
+   489→   489→                                        } else {
+   490→   490→                                            return v3_1;
+   491→   491→                                        }
+   492→   492→                                    }
+   493→   493→                                } else {
+   494→   494→                                    int v6_37 = ((kotlin.coroutines.Continuation) v12_0);
+   495→   495→                                    v12_0.L$0 = v4_5;
+   496→   496→                                    v12_0.L$1 = v13_3;
+   497→   497→                                    v12_0.L$2 = kotlin.coroutines.jvm.internal.SpillingKt.nullOutSpilledVariable(v0_22);
+   498→   498→                                    v12_0.L$3 = kotlin.coroutines.jvm.internal.SpillingKt.nullOutSpilledVariable(v1_10);
+   499→   499→                                    v12_0.I$0 = v11_0;
+   500→   500→                                    v12_0.J$0 = v9_0;
+   501→   501→                                    v12_0.I$1 = v8_0;
+   502→   502→                                    v12_0.I$2 = v7_0;
+   503→   503→                                    v12_0.label = 3;
+   504→   504→                                    if (kotlinx.coroutines.DelayKt.delay(60, v6_37) != v3_1) {
+   505→   505→                                        kotlinx.coroutines.flow.MutableStateFlow v1_2 = v12_0;
+   506→   506→                                        v12_0 = v0_22;
+   507→   507→                                        v0_3 = v3_1;
+   508→   508→                                        v3_2 = v4_5;
+   509→   509→                                        v4_0 = v1_2;
+   510→   510→                                        v10_0 = v7_0;
+   511→   511→                                        v7_0 = v8_0;
+   512→   512→                                        v8_0 = v9_0;
+   513→   513→                                        v1_0 = v11_0;
+   514→   514→                                        v11_0 = v1_0;
+   515→   515→                                        v12_0 = v4_0;
+   516→   516→                                        v4_1 = 0;
+   517→   517→                                        v6_0 = 1;
+   518→   518→                                    } else {
+   519→   519→                                        return v3_1;
+   520→   520→                                    }
+   521→   521→                                }
+   522→   522→                            } else {
+   523→   523→                                return v0_3;
+   524→   524→                            }
+   525→   525→                        } else {
+   526→   526→                            long v14_1 = ((kotlin.coroutines.Continuation) v12_0);
+   527→   527→                            v12_0.L$0 = v3_2;
+   528→   528→                            v12_0.L$1 = v13_3;
+   529→   529→                            v12_0.L$2 = v4_1;
+   530→   530→                            v12_0.L$3 = v4_1;
+   531→   531→                            v12_0.I$0 = v11_0;
+   532→   532→                            v12_0.J$0 = v8_0;
+   533→   533→                            v12_0.I$1 = v7_0;
+   534→   534→                            v12_0.I$2 = v10_0;
+   535→   535→                            v12_0.label = v6_0;
+   536→   536→                            if (kotlinx.coroutines.DelayKt.delay(80, v14_1) != v0_3) {
+   537→   537→                                v4_1 = 0;
+   538→   538→                            } else {
+   539→   539→                                return v0_3;
+   540→   540→                            }
+   541→   541→                        }
+   542→   542→                    }
+   543→   543→                case 1:
+   544→   544→                    int v3_6 = this.I$2;
+   545→   545→                    v7_0 = this.I$1;
+   546→   546→                    v8_0 = this.J$0;
+   547→   547→                    int v10_4 = this.I$0;
+   548→   548→                    v13_3 = ((kotlin.jvm.internal.Ref$BooleanRef) this.L$1);
+   549→   549→                    kotlin.ResultKt.throwOnFailure(p36);
+   550→   550→                    v12_0 = this;
+   551→   551→                    v11_0 = v10_4;
+   552→   552→                    v10_0 = v3_6;
+   553→   553→                    v3_2 = v2_0;
+   554→   554→                    v2_0 = p36;
+   555→   555→                    break;
+   556→   556→                case 2:
+   557→   557→                    v7_0 = this.I$2;
+   558→   558→                    v8_0 = this.I$1;
+   559→   559→                    v9_0 = this.J$0;
+   560→   560→                    v11_0 = this.I$0;
+   561→   561→                    Throwable v12_5 = ((com.example.camera.SonyUsbPtpController) this.L$3);
+   562→   562→                    v14_6 = ((kotlinx.coroutines.sync.Mutex) this.L$2);
+   563→   563→                    StringBuilder v15_2 = ((kotlin.jvm.internal.Ref$BooleanRef) this.L$1);
+   564→   564→                    try {
+   565→   565→                        kotlin.ResultKt.throwOnFailure(p36);
+   566→   566→                        v4_5 = v2_0;
+   567→   567→                        v19_0 = v12_5;
+   568→   568→                        v5_1 = 0;
+   569→   569→                        v13_3 = v15_2;
+   570→   570→                        v2_0 = p36;
+   571→   571→                        v12_0 = this;
+   572→   572→                        v3_1 = v0_3;
+   573→   573→                    } catch (int v0_1) {
+   574→   574→                        v12_0 = this;
+   575→   575→                        v3 = v7_0;
+   576→   576→                        v8 = v9_0;
+   577→   577→                        int v13 = v15_2;
+   578→   578→                    } catch (int v0_4) {
+   579→   579→                        v12_0 = this;
+   580→   580→                        v3 = v7_0;
+   581→   581→                        v8 = v9_0;
+   582→   582→                        v13 = v15_2;
+   583→   583→                    }
+   584→   584→                    break;
+   585→   585→                case 3:
+   586→   586→                    int v3_4 = this.I$2;
+   587→   587→                    v7_0 = this.I$1;
+   588→   588→                    v8_0 = this.J$0;
+   589→   589→                    int v10_3 = this.I$0;
+   590→   590→                    Throwable v12 = ((kotlin.Result) this.L$2);
+   591→   591→                    v13_3 = ((kotlin.jvm.internal.Ref$BooleanRef) this.L$1);
+   592→   592→                    kotlin.ResultKt.throwOnFailure(p36);
+   593→   593→                    v4_0 = this;
+   594→   594→                    v1_0 = v10_3;
+   595→   595→                    v10_0 = v3_4;
+   596→   596→                    v3_2 = v2_0;
+   597→   597→                    v2_0 = p36;
+   598→   598→                    break;
+   599→   599→                case 4:
+   600→   600→                    int v3_3 = this.I$2;
+   601→   601→                    int v7_1 = this.I$1;
+   602→   602→                    v8_0 = this.J$0;
+   603→   603→                    v10_1 = this.I$0;
+   604→   604→                    Throwable v12_2 = ((com.example.camera.SonyUsbPtpController$PtpResult) this.L$3);
+   605→   605→                    v13_1 = ((kotlin.Result) this.L$2);
+   606→   606→                    long v14_3 = ((kotlin.jvm.internal.Ref$BooleanRef) this.L$1);
+   607→   607→                    try {
+   608→   608→                        kotlin.ResultKt.throwOnFailure(p36);
+   609→   609→                        v4_4 = v14_3;
+   610→   610→                        v14_4 = v12_2;
+   611→   611→                        v12_0 = this;
+   612→   612→                        v1_7 = v7_1;
+   613→   613→                        v7_0 = v3_3;
+   614→   614→                        v3_1 = v0_3;
+   615→   615→                        v0_7 = p36;
+   616→   616→                    } catch (int v0_1) {
+   617→   617→                        v12_0 = v1_7;
+   618→   618→                        v13 = v14_4;
+   619→   619→                    } catch (int v0_4) {
+   620→   620→                        v12_0 = v1_7;
+   621→   621→                        v13 = v14_4;
+   622→   622→                    }
+   623→   623→                    break;
+   624→   624→                case 5:
+   625→   625→                    int v3_16 = this.I$2;
+   626→   626→                    int v7_35 = this.I$1;
+   627→   627→                    long v8_8 = this.J$0;
+   628→   628→                    int v10_6 = this.I$0;
+   629→   629→                    long v11_11 = ((com.example.camera.SonyUsbPtpController$PtpResult) this.L$3);
+   630→   630→                    Throwable v12_14 = ((kotlin.Result) this.L$2);
+   631→   631→                    v13_3 = ((kotlin.jvm.internal.Ref$BooleanRef) this.L$1);
+   632→   632→                    kotlin.ResultKt.throwOnFailure(p36);
+   633→   633→                    v12_0 = this;
+   634→   634→                    v1_0 = v12_14;
+   635→   635→                    v14_4 = v11_11;
+   636→   636→                    v11_0 = v10_6;
+   637→   637→                    v9_0 = v8_8;
+   638→   638→                    v8_0 = v7_35;
+   639→   639→                    v7_0 = v3_16;
+   640→   640→                    v3_1 = v0_3;
+   641→   641→                    v0_2 = p36;
+   642→   642→                    break;
+   643→   643→                case 6:
+   644→   644→                    int v3_13 = this.I$3;
+   645→   645→                    v7_8 = this.I$2;
+   646→   646→                    v9_0 = this.J$0;
+   647→   647→                    v11_0 = this.I$0;
+   648→   648→                    Throwable v12_12 = ((com.example.camera.SonyUsbPtpController$PtpResult) this.L$3);
+   649→   649→                    v13_1 = ((kotlin.Result) this.L$2);
+   650→   650→                    long v14_14 = ((kotlin.jvm.internal.Ref$BooleanRef) this.L$1);
+   651→   651→                    kotlin.ResultKt.throwOnFailure(p36);
+   652→   652→                    v4_4 = v14_14;
+   653→   653→                    v14_4 = v12_12;
+   654→   654→                    v12_0 = this;
+   655→   655→                    v1_13 = v3_13;
+   656→   656→                    v3_1 = v0_3;
+   657→   657→                    v0_24 = p36;
+   658→   658→                    break;
+   659→   659→                case 7:
+   660→   660→                    int v3_12 = this.I$3;
+   661→   661→                    v7_8 = this.I$2;
+   662→   662→                    v8_3 = this.I$1;
+   663→   663→                    v9_0 = this.J$0;
+   664→   664→                    v11_0 = this.I$0;
+   665→   665→                    Throwable v12_10 = ((com.example.camera.SonyUsbPtpController$PtpResult) this.L$3);
+   666→   666→                    v13_1 = ((kotlin.Result) this.L$2);
+   667→   667→                    long v14_12 = ((kotlin.jvm.internal.Ref$BooleanRef) this.L$1);
+   668→   668→                    kotlin.ResultKt.throwOnFailure(p36);
+   669→   669→                    v4_4 = v14_12;
+   670→   670→                    v14_4 = v12_10;
+   671→   671→                    v12_0 = this;
+   672→   672→                    v1_13 = v3_12;
+   673→   673→                    v3_1 = v0_3;
+   674→   674→                    v0_23 = p36;
+   675→   675→                    break;
+   676→   676→                case 8:
+   677→   677→                    int v3_0 = this.I$2;
+   678→   678→                    v7_0 = this.I$1;
+   679→   679→                    v8_0 = this.J$0;
+   680→   680→                    int v10_2 = this.I$0;
+   681→   681→                    v12 = ((kotlin.Result) this.L$2);
+   682→   682→                    v13_3 = ((kotlin.jvm.internal.Ref$BooleanRef) this.L$1);
+   683→   683→                    kotlin.ResultKt.throwOnFailure(p36);
+   684→   684→                    v6_1 = 0;
+   685→   685→                    v4_6 = this;
+   686→   686→                    v1_0 = v10_2;
+   687→   687→                    v10_0 = v3_0;
+   688→   688→                    v3_2 = v2_0;
+   689→   689→                    v2_0 = p36;
+   690→   690→                    break;
+   691→   691→                default:
+   692→   692→                    throw new IllegalStateException("call to \'resume\' before \'invoke\' with coroutine");
+   693→   693→            }
+   694→   694→        } catch (int v0_1) {
+   695→   695→            v12_0 = v1_0;
+   696→   696→            kotlinx.coroutines.flow.MutableStateFlow v2 = p36;
+   697→   697→        } catch (int v0_4) {
+   698→   698→            v12_0 = v1_0;
+   699→   699→            v2 = p36;
+   700→   700→        } catch (int v0_1) {
+   701→   701→            v12_0 = v1_13;
+   702→   702→            v3 = v7_8;
+   703→   703→            v8 = v9_0;
+   704→   704→            v13 = v14_4;
+   705→   705→        } catch (int v0_4) {
+   706→   706→            v12_0 = v1_13;
+   707→   707→            v3 = v7_8;
+   708→   708→            v8 = v9_0;
+   709→   709→            v13 = v14_4;
+   710→   710→        } catch (int v0_1) {
+   711→   711→            v3 = v10_0;
+   712→   712→        } catch (int v0_4) {
+   713→   713→            v3 = v10_0;
+   714→   714→        } catch (int v0_1) {
+   715→   715→            v3 = v7_0;
+   716→   716→            v8 = v9_0;
+   717→   717→        } catch (int v0_4) {
+   718→   718→            v3 = v7_0;
+   719→   719→            v8 = v9_0;
+   720→   720→        } catch (int v0_1) {
+   721→   721→            v7 = v1_14;
+   722→   722→            v8 = v9_0;
+   723→   723→        } catch (int v0_4) {
+   724→   724→            v7 = v1_14;
+   725→   725→            v8 = v9_0;
+   726→   726→        }
+   727→   727→        com.example.camera.SonyUsbPtpController.access$get_isStreaming$p(v12_0.this$0).setValue(kotlin.coroutines.jvm.internal.Boxing.boxBoolean(0));
+   728→   728→        throw v0_4;
+   729→   729→    }
+   730→   730→}
+   731→   731→
