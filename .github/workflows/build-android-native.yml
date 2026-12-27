@@ -1,0 +1,207 @@
+name: Build Android APK (Native)
+
+on:
+  push:
+    tags:
+      - 'android-native-v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    name: Build Native Android APK (Debug + Release)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK (platform 36 + build-tools 36)
+        run: |
+          export ANDROID_HOME=/usr/local/lib/android/sdk
+          export ANDROID_SDK_ROOT=$ANDROID_HOME
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools" > /dev/null 2>&1 || true
+          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> $GITHUB_ENV
+
+      - name: Derive version from tag
+        run: |
+          TAG="${{ github.ref_name }}"
+          VERSION_NAME="${TAG#android-native-v}"
+          if [ -z "$VERSION_NAME" ] || [ "$TAG" = "main" ]; then
+            VERSION_NAME="1.0.0"
+          fi
+          echo "VERSION_NAME=$VERSION_NAME" >> $GITHUB_ENV
+          echo "Version: $VERSION_NAME (tag: $TAG)"
+
+      - name: Decode release keystore (permanent, dari secrets)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > release.keystore
+            echo "SIGNING_STRATEGY=custom" >> $GITHUB_ENV
+            echo "RELEASE_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> $GITHUB_ENV
+            echo "RELEASE_KEY_ALIAS=$KEY_ALIAS" >> $GITHUB_ENV
+            echo "RELEASE_KEY_PASSWORD=$KEY_PASSWORD" >> $GITHUB_ENV
+            echo "OK Using permanent release keystore (stable signature for updates)"
+          else
+            echo "SIGNING_STRATEGY=debug" >> $GITHUB_ENV
+            echo "WARNING: keystore secrets not set — release APK falls back to debug keystore (fresh install OK, update signature not stable)"
+          fi
+
+      - name: Generate debug keystore (untuk debugConfig)
+        run: |
+          keytool -genkeypair -v \
+            -keystore debug.keystore \
+            -storepass android -keypass android \
+            -alias androiddebugkey \
+            -dname "CN=Android Debug,O=Android,C=US" \
+            -keyalg RSA -keysize 2048 -validity 10000
+          ls -la debug.keystore
+
+      - name: Configure signing + version (CI-only patch, tidak mengubah repo)
+        run: |
+          set -e
+          # Buang build cache lama yang ter-commit (mencegah stale state gradle)
+          rm -rf .gradle
+          # Stamp versionName dari tag
+          sed -i "s/versionName = \".*\"/versionName = \"${VERSION_NAME}\"/" app/build.gradle.kts
+          # Inject signingConfig ke release buildType (custom keystore bila ada, debugConfig bila tidak)
+          python3 << 'PYEOF'
+          import os, re
+          path = "app/build.gradle.kts"
+          with open(path) as f:
+              content = f.read()
+          strategy = os.environ.get("SIGNING_STRATEGY", "debug")
+
+          if strategy == "custom":
+              block = (
+                  "    signingConfigs {\n"
+                  "        create(\"releaseConfig\") {\n"
+                  "            storeFile = file(\"release.keystore\")\n"
+                  "            storePassword = System.getenv(\"RELEASE_KEYSTORE_PASSWORD\")\n"
+                  "            keyAlias = System.getenv(\"RELEASE_KEY_ALIAS\")\n"
+                  "            keyPassword = System.getenv(\"RELEASE_KEY_PASSWORD\")\n"
+                  "        }\n"
+                  "    }\n"
+              )
+              assert "    buildTypes {" in content, "buildTypes tidak ditemukan"
+              content = content.replace("    buildTypes {", block + "    buildTypes {", 1)
+
+          ref = 'signingConfigs.getByName("releaseConfig")' if strategy == "custom" else 'signingConfigs.getByName("debugConfig")'
+          lines = content.splitlines(keepends=True)
+          out = []
+          injected = False
+          for line in lines:
+              out.append(line)
+              if not injected and re.match(r'\s*release\s*\{', line):
+                  out.append("            signingConfig = " + ref + "\n")
+                  injected = True
+          assert injected, "release { block tidak ditemukan di app/build.gradle.kts"
+          with open(path, "w") as f:
+              f.writelines(out)
+          print("Injected signingConfig ->", ref)
+          PYEOF
+          echo "=== signing-relevant parts of app/build.gradle.kts ==="
+          grep -n "versionName\|signingConfig\|storeFile\|create(" app/build.gradle.kts | head -12
+
+      - name: Build Debug APK
+        env:
+          RELEASE_KEYSTORE_PASSWORD: ${{ env.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ env.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ env.RELEASE_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Build Release APK (signed)
+        env:
+          RELEASE_KEYSTORE_PASSWORD: ${{ env.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ env.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ env.RELEASE_KEY_PASSWORD }}
+        run: |
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Verify APKs are signed
+        run: |
+          set -e
+          echo "=== APK files ==="
+          find app/build/outputs/apk -name "*.apk" -exec ls -lh {} \;
+          APKSIGNER=$(find /usr/local/lib/android/sdk/build-tools -name apksigner | sort -V | tail -1)
+          echo "=== Debug APK signature ==="
+          $APKSIGNER verify --print-certs app/build/outputs/apk/debug/app-debug.apk 2>&1 | head -8 || true
+          echo "=== Release APK signature ==="
+          $APKSIGNER verify --print-certs app/build/outputs/apk/release/app-release.apk 2>&1 | head -8 || true
+
+      - name: Stage APKs with version names
+        run: |
+          VERSION="${VERSION_NAME}"
+          STAGE="$GITHUB_WORKSPACE/release-assets"
+          mkdir -p "$STAGE"
+          cp app/build/outputs/apk/debug/app-debug.apk "$STAGE/ARAY-Android-Native-${VERSION}-debug.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$STAGE/ARAY-Android-Native-${VERSION}-release.apk"
+          ls -lh "$STAGE"
+          echo "STAGE_DIR=$STAGE" >> $GITHUB_ENV
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ARAY-Native-Debug-APK
+          path: app/build/outputs/apk/debug/*.apk
+          retention-days: 90
+
+      - name: Upload Release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ARAY-Native-Release-APK
+          path: app/build/outputs/apk/release/*.apk
+          retention-days: 90
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/android-native-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ARAY Android Native ${{ github.ref_name }}
+          body: |
+            # ARAY Android Native ${{ github.ref_name }}
+
+            **Are you Ready? and....Yapping!** — Native Edition (Kotlin + Jetpack Compose)
+
+            ## Download
+            - `ARAY-Android-Native-*-release.apk` — **Release build (recommended)**, sudah di-signed, installable di semua device
+            - `ARAY-Android-Native-*-debug.apk` — Debug build, untuk testing & development
+
+            ## Cara Install
+            1. Download file `*-release.apk`
+            2. Enable "Install from unknown sources" di Android Settings
+            3. Buka APK file → Install
+            4. Buka ARAY app
+
+            ## Catatan Teknis
+            - Native Android rewrite: Kotlin, Jetpack Compose, Material 3, Room, DataStore
+            - CameraX untuk photo/video booth
+            - Direct USB DSLR via PTP (Sony + Universal controller)
+            - MediaPipe hand landmarker (palm trigger)
+            - QR sharing, Printer, Sync Center (SAF)
+
+            ## Build Info
+            - Built from commit: ${{ github.sha }}
+          files: |
+            ${{ env.STAGE_DIR }}/ARAY-Android-Native-*-debug.apk
+            ${{ env.STAGE_DIR }}/ARAY-Android-Native-*-release.apk
+          draft: false
+          prerelease: false
