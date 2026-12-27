@@ -1461,3 +1461,52 @@ LANGKAH USER:
    Bonus: tekan tombol shutter fisik di kamera → ARAY otomatis capture.
 6. Kalau masih gagal: Settings → "Test PTP Connection" → screenshot alert
    (sekarang berisi diag_log baris-per-baris: phase SDIO, kode PTP, dsb.)
+
+══════════════════════════════════════════════════════════════════
+v1.0.141 (ptp-v5.1.0-alphabooth-liveview) — LIVE VIEW HITAM: ROOT CAUSE + FIX
+══════════════════════════════════════════════════════════════════
+
+LAPORAN USER (v1.0.140 terpasang):
+- Kamera Sony TERKONEKSI, shutter fisik BEKERJA, foto BERHASIL (download full-res OK).
+- LIVE VIEW MASIH HITAM → capture pipeline sehat, live view pipeline mati.
+
+AUDIT BYTECODE AlphaBooth startLiveviewPolling$1.invokeSuspend (ground truth penuh):
+- Loop KOrutin SEKUENSIAL: ioMutex.withLock { probe GetObjectInfo(0xFFFFC002,1000)
+  [null/0x2005 → probeEnabled=false] + GetObject(0xFFFFC002,1800) }.
+- Delay presisi per state: capture=80ms, result-null=60ms, Device_Busy(0x2019)=110ms,
+  error=70ms (≥15 error → clearEndpointHalt(epIn) + 250ms), JPEG-marker hilang=50ms
+  (counter==5 || %25 → log), bitmap-null=25ms, SUKSES=25ms pacing.
+- errCounter log di ==5 || %20: "Live View respons 0x…" / "menunggu respons (timeout)".
+- Loop TIDAK PERNAH berhenti karena error — hanya stopLiveView/close session. Auto-recovery.
+
+ROOT CAUSE (kenapa v1.0.140 hitam padahal AlphaBooth jalan di hardware yang sama):
+1. Booth.tsx memanggil getLiveViewFrame() via setInterval(100ms) ASYNC → Capacitor
+   mengeksekusi plugin calls di THREAD POOL → TRANSAKSI PTP KONKUREN di bulk IN/OUT →
+   response/data phase saling mencuri paket → stream PTP rusak → frame gagal decode.
+   Setelah 30 kegagalan poller JS berhenti total (AlphaBooth: loop tak pernah berhenti).
+   Capture tetap berhasil karena poller sudah mati sebelum shutter ditekan.
+2. readResponseContainer punya zlpGuard (r==0 → retry 5x) yang AlphaBooth tidak punya
+   (AlphaBooth: r==0 → langsung keluar) → tiap frame gagal bisa menggantung 10.8 detik.
+3. Probe: exception dibiarkan (probeEnabled tetap true → 1000ms timeout tiap frame),
+   AlphaBooth: exception → probeEnabled=false.
+
+FIX v5.1.0 (1:1 dengan AlphaBooth):
+- PTPCameraNativePlugin: startLiveView/stopLiveView @PluginMethod → loop native
+  SEKUENSIAL di thread "ptp-liveview" — struktur, urutan, timeout, delay, counter,
+  pesan, dan recovery persis bytecode AlphaBooth di atas.
+- ioLock (AlphaBooth ioMutex): live view loop + capturePhoto + closeCameraInternal
+  + getLiveViewFrame(diag) — semua bulk traffic saling eksklusif.
+- capturePhoto: isCapturingPhoto=true → loop skip (80ms) — paritas AlphaBooth.
+- Frame dikirim ke JS via notifyListeners("liveViewFrame", {base64,w,h,fps,size});
+  status/hint via "liveViewStatus" (paritas exposure.liveViewHint AlphaBooth).
+- readResponseContainer: zlpGuard DIHAPUS (r==0 → break) — AlphaBooth exact.
+- Booth.tsx: setInterval poller DIGANTI listener event (drawPtpFrameRef) +
+  startLiveView/stopLiveView; poller JS lama jadi fallback legacy (build lama).
+- stopCamera: stopPtpLiveViewNative() sebelum closeCamera.
+
+Verifikasi:
+- check_java_syntax: brace/paren/bracket balanced; method lengkap; 4x synchronized(ioLock).
+- tsc web: bersih (0 error).
+- javac tidak tersedia di sandbox — compile diverifikasi GitHub Actions.
+
+Build: tag android-v1.0.141 → GitHub Actions.

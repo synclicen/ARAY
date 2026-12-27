@@ -130,11 +130,47 @@ export function BoothPage() {
   // captureFrame() harus pakai UVCCameraNative.capturePhoto() (bukan <video> drawImage).
   const uvcActiveRef = useRef<boolean>(false)
   // v4.8.0: Track apakah PTP (Direct USB DSLR) sedang aktif.
-  // Saat true: live view di-render via PTPCameraNative.getLiveViewFrame() dipoll ke
-  // canvas (bila didukung kamera). captureFrame() pakai PTPCameraNative.capturePhoto().
+  // Saat true: live view di-render dari event 'liveViewFrame' yang dikirim loop
+  // native PTPCameraNativePlugin.startLiveView() (v5.1.0, paritas AlphaBooth).
+  // captureFrame() pakai PTPCameraNative.capturePhoto().
   const ptpActiveRef = useRef<boolean>(false)
-  // v4.8.0: Polling handle untuk PTP live view (setInterval id).
+  // v4.8.0: Polling handle untuk PTP live view (setInterval id) — legacy fallback only.
   const ptpLiveViewTimerRef = useRef<any>(null)
+  // v5.1.0: subscription handle for the native 'liveViewFrame' event.
+  const ptpLiveViewSubRef = useRef<any>(null)
+  // v5.1.0: subscription handle for the 'liveViewStatus' event.
+  const ptpLiveViewStatusSubRef = useRef<any>(null)
+  // v5.1.0: latest frame-drawing callback (kept in a ref so the native event
+  // listener always draws with the latest mirror/filter settings).
+  const drawPtpFrameRef = useRef<((base64: string) => void) | null>(null)
+  drawPtpFrameRef.current = (base64: string) => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const img = new Image()
+    img.onload = () => {
+      try {
+        // Match aspect ratio of canvas to live-view image to avoid stretch
+        const w = img.width
+        const h = img.height
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w
+          canvas.height = h
+        }
+        const ctx = canvas.getContext('2d')
+        if (!ctx) return
+        // Apply mirror if user wants (DSLR mirror is unusual, default off)
+        if (mirror) { ctx.setTransform(-1, 0, 0, 1, w, 0) }
+        else { ctx.setTransform(1, 0, 0, 1, 0, 0) }
+        // Apply cinematic filter
+        if (activeFilter.canvasFilter !== 'none') ctx.filter = activeFilter.canvasFilter
+        ctx.drawImage(img, 0, 0, w, h)
+        ctx.filter = 'none'
+        ctx.setTransform(1, 0, 0, 1, 0, 0)
+      } catch (e) { /* ignore draw errors */ }
+    }
+    img.onerror = () => { /* skip frame */ }
+    img.src = `data:image/jpeg;base64,${base64}`
+  }
   // v4.8.0: PTP live view state — {supported, enabled} dari getLiveViewFrame() terakhir.
   const [ptpLiveViewActive, setPtpLiveViewActive] = useState(false)
   // v4.7.56: Guard against startCamera re-entry. When settings change (aspect_ratio,
@@ -307,11 +343,9 @@ export function BoothPage() {
     }
     // v4.8.0: Close PTP DSLR session + stop live view poller
     if (ptpActiveRef.current) {
-      // Stop live view poller first
-      if (ptpLiveViewTimerRef.current) {
-        try { clearInterval(ptpLiveViewTimerRef.current) } catch {}
-        ptpLiveViewTimerRef.current = null
-      }
+      // v5.1.0: stop the native live view loop + remove its event listener
+      // BEFORE closing the session (order matters — no PTP calls after close).
+      stopPtpLiveViewNative()
       const ptp = getPTPCameraNative()
       if (ptp) {
         try { ptp.closeCamera({}).catch(() => {}) } catch (e) {}
@@ -368,11 +402,87 @@ export function BoothPage() {
     }
   }, [])
 
-  // v4.8.0: PTP live view poller — fetches a JPEG frame from the DSLR every ~100ms
-  // and draws it onto the <video> replacement canvas. Stops when component unmounts
-  // or when stopCamera() is called. If the DSLR doesn't support live view, the poller
-  // auto-exits after the first unsupported response — capture-only mode remains active.
-  const startPtpLiveViewPoller = useCallback((ptpPlugin: any) => {
+  // v5.1.0: PTP live view — NATIVE loop, 1:1 parity with AlphaBooth.
+  // PTPCameraNativePlugin.startLiveView() runs the polling loop natively in ONE
+  // thread (ioLock-serialized against capture, AlphaBooth delays 80/60/110/70/
+  // 250/50/25ms) and pushes each decoded JPEG via 'liveViewFrame' events.
+  // JS only listens + draws. The old JS poller (setInterval 100ms + async plugin
+  // calls) ran CONCURRENT PTP transactions on Capacitor's thread pool →
+  // interleaved USB bulk reads → corrupted stream → black live view.
+  const startPtpLiveViewNative = useCallback((ptpPlugin: any) => {
+    // Clean any previous subscription first
+    try { ptpLiveViewSubRef.current?.remove?.() } catch {}
+    ptpLiveViewSubRef.current = null
+    try { ptpLiveViewStatusSubRef.current?.remove?.() } catch {}
+    ptpLiveViewStatusSubRef.current = null
+    if (typeof ptpPlugin.addListener !== 'function') {
+      startPtpLiveViewPollerLegacy(ptpPlugin)
+      return
+    }
+    try {
+      ptpPlugin.addListener('liveViewFrame', (ev: any) => {
+        if (!ptpActiveRef.current) return
+        if (ev?.base64) {
+          setPtpLiveViewActive(true)
+          drawPtpFrameRef.current?.(ev.base64)
+        }
+      }).then((s: any) => { ptpLiveViewSubRef.current = s }).catch(() => {
+        console.warn('[ARAY] liveViewFrame listener failed — legacy poller fallback')
+        startPtpLiveViewPollerLegacy(ptpPlugin)
+      })
+    } catch {
+      startPtpLiveViewPollerLegacy(ptpPlugin)
+      return
+    }
+    // 'liveViewStatus' events carry AlphaBooth's exposure hints (errors/recovery)
+    try {
+      ptpPlugin.addListener('liveViewStatus', (ev: any) => {
+        if (ev?.status) console.log('[ARAY] PTP live view status:', ev.status)
+      }).then((s: any) => { ptpLiveViewStatusSubRef.current = s }).catch(() => {})
+    } catch {}
+    if (typeof ptpPlugin.startLiveView === 'function') {
+      try {
+        ptpPlugin.startLiveView({}).then((res: any) => {
+          if (res?.ok === false) {
+            // e.g. non-Sony / SDIO off — legacy JS poller handles Canon/Nikon paths
+            console.log('[ARAY] Native live view not applicable:', res?.message)
+            startPtpLiveViewPollerLegacy(ptpPlugin)
+          } else {
+            console.log('[ARAY] PTP native live view loop started:', res?.version || '')
+          }
+        }).catch((e: any) => {
+          console.warn('[ARAY] startLiveView failed — legacy JS poller fallback:', e?.message)
+          startPtpLiveViewPollerLegacy(ptpPlugin)
+        })
+      } catch {
+        startPtpLiveViewPollerLegacy(ptpPlugin)
+      }
+    } else {
+      // startLiveView method missing entirely (pre-v1.0.141 build)
+      console.warn('[ARAY] startLiveView unavailable — legacy JS poller fallback')
+      startPtpLiveViewPollerLegacy(ptpPlugin)
+    }
+  }, [])
+
+  /** v5.1.0: stop the native live view loop + remove its listener. */
+  const stopPtpLiveViewNative = useCallback(() => {
+    try { ptpLiveViewSubRef.current?.remove?.() } catch {}
+    ptpLiveViewSubRef.current = null
+    try { ptpLiveViewStatusSubRef.current?.remove?.() } catch {}
+    ptpLiveViewStatusSubRef.current = null
+    if (ptpLiveViewTimerRef.current) {
+      try { clearInterval(ptpLiveViewTimerRef.current) } catch {}
+      ptpLiveViewTimerRef.current = null
+    }
+    const ptp = getPTPCameraNative()
+    if (ptp) {
+      try { ptp.stopLiveView({}).catch(() => {}) } catch (e) {}
+    }
+  }, [])
+
+  // v1.0.140 and earlier: JS-interval poller — ONLY a fallback when the native
+  // loop is unavailable. Kept for old APKs / non-Sony diagnostics.
+  const startPtpLiveViewPollerLegacy = useCallback((ptpPlugin: any) => {
     // Clear any existing poller
     if (ptpLiveViewTimerRef.current) {
       try { clearInterval(ptpLiveViewTimerRef.current) } catch {}
@@ -463,6 +573,8 @@ export function BoothPage() {
     // Then poll every 100ms (~10fps live view)
     ptpLiveViewTimerRef.current = setInterval(poll, 100)
   }, [mirror, activeFilter, ptpLiveViewActive])
+  // Legacy alias kept for any older call sites.
+  const startPtpLiveViewPoller = startPtpLiveViewPollerLegacy
 
   const startCamera = useCallback(async () => {
     // v4.7.56: CRITICAL — guard against re-entry.
@@ -573,9 +685,10 @@ export function BoothPage() {
           return false
         }
         ptpActiveRef.current = true
-        console.log('[ARAY] PTP session active — starting live-view poller')
-        // Try live view: poll getLiveViewFrame() at ~10fps. If unsupported, capture-only mode.
-        startPtpLiveViewPoller(ptp)
+        console.log('[ARAY] PTP session active — starting native live view loop')
+        // v5.1.0: start the NATIVE live view loop (AlphaBooth parity — one
+        // sequential loop inside the plugin, frames delivered via events).
+        startPtpLiveViewNative(ptp)
         return true
       }
 
@@ -2527,7 +2640,8 @@ export function BoothPage() {
         ref={canvasRef}
         className={
           // v4.8.0: When PTP live view is active, the canvas is the primary preview surface
-          // (PTPCameraNative.getLiveViewFrame draws here every ~100ms). Otherwise hidden —
+          // (PTPCameraNative native loop draws here — every 'liveViewFrame' event
+          // from startLiveView() is drawn at up to ~25-40fps). Otherwise hidden —
           // getUserMedia path draws on-demand only at capture time.
           ptpLiveViewActive
             ? `absolute inset-0 w-full h-full object-contain ${mirror ? 'scale-x-[-1]' : ''}`

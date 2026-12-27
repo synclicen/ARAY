@@ -63,7 +63,7 @@ public class PTPCameraNativePlugin extends Plugin {
     private static final String TAG = "PTPCameraNative";
     private static final String ACTION_USB_PERMISSION = "com.aray.booth.USB_PERMISSION_PTP";
 
-    private static final String PLUGIN_VERSION = "v1.0.140/ptp-v5.0.0-alphabooth";
+    private static final String PLUGIN_VERSION = "v1.0.141/ptp-v5.1.0-alphabooth-liveview";
 
     // ═════════════════════════════════════════════════════════════════
     // Constants — COPIED EXACTLY from AlphaBooth SonyUsbPtpController
@@ -120,6 +120,18 @@ public class PTPCameraNativePlugin extends Plugin {
     private volatile boolean liveViewEnabled = false;
     // Event drain thread (AlphaBooth: eventDrainJob)
     private Thread eventDrainThread = null;
+    // v5.1.0: AlphaBooth ioMutex — serializes ALL bulk PTP transactions
+    // (live view loop + capture + diagnostics). AlphaBooth's live view loop runs
+    // ioMutex.withLock { probe + GetObject } and capture locks the same mutex —
+    // concurrent bulk transactions corrupt the PTP stream (frames never decode).
+    private final Object ioLock = new Object();
+    // v5.1.0: AlphaBooth startLiveviewPolling — native sequential live view loop.
+    // v1.0.140 polled getLiveViewFrame() from JS every 100ms → Capacitor ran the
+    // calls CONCURRENTLY on its thread pool → interleaved bulk-IN reads → stream
+    // corrupted → live view black. AlphaBooth polls in ONE coroutine, sequentially,
+    // with per-state delays (80/60/110/70/250/50/25ms). Ported 1:1 below.
+    private Thread liveviewThread = null;
+    private volatile boolean liveviewRunning = false;
     // Diagnostic log (surfaced through getPluginInfo)
     private final StringBuilder diagLog = new StringBuilder();
     private int lastPtpResponseCode = 0;
@@ -747,16 +759,11 @@ public class PTPCameraNativePlugin extends Plugin {
         byte[] chunk = new byte[32768];
         if (!unknownLength) {
             // Known length: read remaining bytes until done
+            // (AlphaBooth exact: r < 0 → exit; r == 0 → exit immediately — no ZLP retry)
             long remaining = totalLen - n;
-            int zlpGuard = 0;
             while (remaining > 0) {
                 int r = conn.bulkTransfer(epIn, chunk, (int) Math.min(chunk.length, remaining), timeoutMs);
-                if (r < 0) break;
-                if (r == 0) {
-                    if (++zlpGuard > 5) break;
-                    continue;
-                }
-                zlpGuard = 0;
+                if (r <= 0) break;
                 baos.write(chunk, 0, r);
                 remaining -= r;
                 if (baos.size() > 25165824) break; // 24MB cap
@@ -1126,23 +1133,28 @@ public class PTPCameraNativePlugin extends Plugin {
             return;
         }
         try {
-            isCapturingPhoto = true;
-            objectAddedFlag = false;
             byte[] jpegBytes = null;
-            try {
-                int vendorId = (currentDevice != null) ? currentDevice.getVendorId() : 0;
-                if (vendorId == SONY_VENDOR_ID && isSonySdioActive) {
-                    jpegBytes = captureSonyViaShutter();
-                    if (jpegBytes == null) {
-                        // AlphaBooth fallback: standard InitiateCapture
-                        diag("SDIO capture tidak menghasilkan foto — fallback InitiateCapture");
+            // v5.1.0: AlphaBooth ioMutex — capture is mutually exclusive with the
+            // live view loop and any diagnostic call. isCapturingPhoto also makes
+            // the live view loop skip (delay 80ms) for the whole sequence.
+            synchronized (ioLock) {
+                isCapturingPhoto = true;
+                objectAddedFlag = false;
+                try {
+                    int vendorId = (currentDevice != null) ? currentDevice.getVendorId() : 0;
+                    if (vendorId == SONY_VENDOR_ID && isSonySdioActive) {
+                        jpegBytes = captureSonyViaShutter();
+                        if (jpegBytes == null) {
+                            // AlphaBooth fallback: standard InitiateCapture
+                            diag("SDIO capture tidak menghasilkan foto — fallback InitiateCapture");
+                            jpegBytes = captureStandardPtp();
+                        }
+                    } else {
                         jpegBytes = captureStandardPtp();
                     }
-                } else {
-                    jpegBytes = captureStandardPtp();
+                } finally {
+                    isCapturingPhoto = false;
                 }
-            } finally {
-                isCapturingPhoto = false;
             }
             if (jpegBytes == null || jpegBytes.length < 4) {
                 call.reject("Capture did not return photo data. " + getDiagLog());
@@ -1285,14 +1297,24 @@ public class PTPCameraNativePlugin extends Plugin {
     }
 
     /**
-     * getLiveViewFrame() — AlphaBooth startLiveviewPolling per-frame logic, exact:
-     *   (probe) GetObjectInfo(0xFFFFC002, 1000) — if OperationNotSupported → probe off
-     *   GetObject(0xFFFFC002, 1800) → extractEmbeddedJpeg → base64
+     * getLiveViewFrame() — single-frame diagnostic fetch (Settings → Test PTP).
+     * v5.1.0: now serialized via ioLock + skipped while capturing (AlphaBooth exact —
+     * all bulk PTP traffic is mutually exclusive). The Booth live view itself is
+     * driven by the native loop (startLiveView), NOT by polling this method.
      */
     @PluginMethod
     public void getLiveViewFrame(PluginCall call) {
         if (!sessionOpen || connection == null) {
             call.reject("PTP session not open — call openCamera first");
+            return;
+        }
+        if (liveviewRunning && liveviewThread != null && liveviewThread.isAlive()) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("supported", true);
+            ret.put("enabled", true);
+            ret.put("message", "Live view native loop aktif — frame dikirim via event 'liveViewFrame'.");
+            call.resolve(ret);
             return;
         }
         try {
@@ -1309,23 +1331,38 @@ public class PTPCameraNativePlugin extends Plugin {
                     call.resolve(ret);
                     return;
                 }
-                // AlphaBooth probe — detects live view availability
-                if (liveviewProbeEnabled) {
-                    try {
-                        PtpResult probe = sendCommandAndReceive(OP_GET_OBJECT_INFO,
-                                new int[]{ HANDLE_SONY_LIVEVIEW }, 1000);
-                        if (probe.responseCode == RESP_OPERATION_NOT_SUPPORTED) {
-                            liveviewProbeEnabled = false;
-                            diag("Live view probe: OperationNotSupported — probe dimatikan");
+                // ioLock: never race the live view loop / capture (AlphaBooth ioMutex)
+                synchronized (ioLock) {
+                    if (isCapturingPhoto) {
+                        JSObject ret = new JSObject();
+                        ret.put("ok", false);
+                        ret.put("supported", true);
+                        ret.put("enabled", false);
+                        ret.put("message", "Sedang capture — live view dijeda sementara.");
+                        call.resolve(ret);
+                        return;
+                    }
+                    // AlphaBooth probe — exception/0x2005/missing → probe off (exact)
+                    if (liveviewProbeEnabled) {
+                        PtpResult probe = null;
+                        try {
+                            probe = sendCommandAndReceive(OP_GET_OBJECT_INFO,
+                                    new int[]{ HANDLE_SONY_LIVEVIEW }, 1000);
+                        } catch (Exception e) {
+                            probe = null;
                         }
-                    } catch (Exception ignored) {}
-                }
-                // Frame fetch — GetObject(0xFFFFC002, 1800ms)
-                try {
-                    r = sendCommandAndReceive(OP_GET_OBJECT,
-                            new int[]{ HANDLE_SONY_LIVEVIEW }, 1800);
-                } catch (Exception e) {
-                    r = null;
+                        if (probe == null || probe.responseCode == RESP_OPERATION_NOT_SUPPORTED) {
+                            liveviewProbeEnabled = false;
+                            diag("Live view probe: tidak tersedia — probe dimatikan");
+                        }
+                    }
+                    // Frame fetch — GetObject(0xFFFFC002, 1800ms)
+                    try {
+                        r = sendCommandAndReceive(OP_GET_OBJECT,
+                                new int[]{ HANDLE_SONY_LIVEVIEW }, 1800);
+                    } catch (Exception e) {
+                        r = null;
+                    }
                 }
             } else if (vendorId == 1193) {       // Canon
                 if (!liveViewEnabled) {
@@ -1376,6 +1413,237 @@ public class PTPCameraNativePlugin extends Plugin {
             Log.e(TAG, "getLiveViewFrame failed", e);
             call.reject("getLiveViewFrame failed: " + e.getMessage());
         }
+    }
+
+    // ═════════════════════════════════════════════════════════════════
+    // v5.1.0: Native live view loop — 1:1 port of AlphaBooth
+    // SonyUsbPtpController.startLiveviewPolling (bytecode-audited):
+    //
+    //   while (streaming):
+    //     if !active → exit
+    //     if isCapturingPhoto → delay(80) → continue
+    //     ioMutex.lock:
+    //       if !isCapturingPhoto:
+    //         if probeEnabled: GetObjectInfo(0xFFFFC002,1000)
+    //            → probe==null || code==0x2005 → probeEnabled=false
+    //         GetObject(0xFFFFC002,1800)   [exception → null]
+    //     if result==null → delay(60) → continue
+    //     if code==0x2019 (Device_Busy) → delay(110) → continue
+    //     if code!=OK → errCounter++
+    //        (errCounter==5 || %20==0 → log "Live View respons 0x…")
+    //        errCounter>=15 → clearEndpointHalt(epIn) + delay(250)
+    //        else → delay(70)
+    //     data empty → same error path
+    //     jpeg=extractEmbeddedJpeg(data) → null/empty → missCounter++
+    //        (==5 || %25==0 → log "Frame diterima (…B) namun marker JPEG…") → delay(50)
+    //     bitmap=decode(jpeg) → null → delay(25) → continue
+    //     deliver frame; frames++ (per-1000ms fps) → delay(25)
+    //
+    // The loop NEVER stops on errors (only on stopLiveView / session close) —
+    // it recovers via clearEndpointHalt every 15 consecutive errors.
+    // ═════════════════════════════════════════════════════════════════
+
+    @PluginMethod
+    public void startLiveView(PluginCall call) {
+        if (!sessionOpen || connection == null) {
+            call.reject("PTP session not open — call openCamera first");
+            return;
+        }
+        if (liveviewThread != null && liveviewThread.isAlive()) {
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("alreadyRunning", true);
+            call.resolve(ret);
+            return;
+        }
+        int vendorId = (currentDevice != null) ? currentDevice.getVendorId() : 0;
+        if (vendorId != SONY_VENDOR_ID || !isSonySdioActive) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("supported", false);
+            ret.put("message", "Live view native loop hanya untuk Sony Alpha dengan SDIO aktif (PC Remote).");
+            call.resolve(ret);
+            return;
+        }
+        liveviewRunning = true;
+        liveviewProbeEnabled = true;   // probeRef starts true per AlphaBooth loop start
+        liveviewThread = new Thread(this::runLiveviewLoop, "ptp-liveview");
+        liveviewThread.setDaemon(true);
+        liveviewThread.start();
+        diag("Live view native loop started (" + PLUGIN_VERSION + ")");
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        ret.put("version", PLUGIN_VERSION);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void stopLiveView(PluginCall call) {
+        liveviewRunning = false;
+        Thread t = liveviewThread;
+        if (t != null) {
+            try { t.interrupt(); } catch (Exception ignored) {}
+        }
+        liveviewThread = null;
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    private void runLiveviewLoop() {
+        long t0 = SystemClock.elapsedRealtime();
+        int frames = 0;
+        int errCounter = 0;
+        int jpegMissCounter = 0;
+        notifyLiveViewStatus("Meminta frame Live View dari Sony A7...");
+
+        while (liveviewRunning && sessionOpen && connection != null
+                && !Thread.currentThread().isInterrupted()) {
+            try {
+                // AlphaBooth: isCapturingPhoto → delay(80) → skip iteration
+                if (isCapturingPhoto) {
+                    Thread.sleep(80);
+                    continue;
+                }
+
+                PtpResult r = null;
+                synchronized (ioLock) {
+                    if (!isCapturingPhoto && sessionOpen && connection != null) {
+                        // AlphaBooth probe — exception/0x2005/null → probe off (exact)
+                        if (liveviewProbeEnabled) {
+                            PtpResult probe = null;
+                            try {
+                                probe = sendCommandAndReceive(OP_GET_OBJECT_INFO,
+                                        new int[]{ HANDLE_SONY_LIVEVIEW }, 1000);
+                            } catch (Exception e) {
+                                probe = null;
+                            }
+                            if (probe == null || probe.responseCode == RESP_OPERATION_NOT_SUPPORTED) {
+                                liveviewProbeEnabled = false;
+                                diag("Live view probe: tidak tersedia — probe dimatikan");
+                            }
+                        }
+                        // Frame fetch — GetObject(0xFFFFC002, 1800ms)
+                        try {
+                            r = sendCommandAndReceive(OP_GET_OBJECT,
+                                    new int[]{ HANDLE_SONY_LIVEVIEW }, 1800);
+                        } catch (Exception e) {
+                            r = null;
+                        }
+                    }
+                }
+
+                // result == null → delay(60)
+                if (r == null) {
+                    Thread.sleep(60);
+                    continue;
+                }
+                // 0x2019 Device_Busy → delay(110)
+                if (r.responseCode == RESP_DEVICE_BUSY) {
+                    Thread.sleep(110);
+                    continue;
+                }
+                // != OK → error path (data-empty joins the same path)
+                if (r.responseCode != RESP_OK
+                        || r.data == null || r.data.length == 0) {
+                    errCounter++;
+                    if (errCounter == 5 || (errCounter % 20) == 0) {
+                        String msg;
+                        if (r.responseCode != RESP_OK) {
+                            msg = "Live View respons 0x" + Integer.toHexString(r.responseCode)
+                                    .toUpperCase(Locale.ROOT)
+                                    + ". Pastikan layar kamera aktif & mode Foto (bukan Playback).";
+                        } else {
+                            msg = "Live View menunggu respons (data kosong, "
+                                    + (r.data == null ? 0 : r.data.length) + "B).";
+                        }
+                        diag(msg);
+                        notifyLiveViewStatus(msg);
+                    }
+                    if (errCounter >= 15) {
+                        // AlphaBooth: clearEndpointHalt(epIn) + delay(250)
+                        if (connection != null && endpointIn != null) {
+                            clearEndpointHalt(connection, endpointIn);
+                            diag("Live view errCounter=" + errCounter + " → clearEndpointHalt(epIn)");
+                        }
+                        Thread.sleep(250);
+                    } else {
+                        Thread.sleep(70);
+                    }
+                    continue;
+                }
+
+                byte[] jpeg = extractEmbeddedJpeg(r.data);
+                if (jpeg == null || jpeg.length == 0) {
+                    jpegMissCounter++;
+                    if (jpegMissCounter == 5 || (jpegMissCounter % 25) == 0) {
+                        String msg = "Frame diterima (" + r.data.length
+                                + "B) namun marker JPEG tidak ditemukan.";
+                        diag(msg);
+                        notifyLiveViewStatus(msg);
+                    }
+                    Thread.sleep(50);
+                    continue;
+                }
+
+                // AlphaBooth decodes to Bitmap (validates frame + size) before publishing.
+                android.graphics.Bitmap bmp = null;
+                try {
+                    bmp = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
+                } catch (Throwable t) {
+                    bmp = null;
+                }
+                if (bmp == null || bmp.getWidth() <= 0) {
+                    if (bmp != null) bmp.recycle();
+                    Thread.sleep(25);
+                    continue;
+                }
+
+                frames++;
+                long now = SystemClock.elapsedRealtime();
+                int fps = 0;
+                if (now - t0 >= 1000) {
+                    fps = (int) (frames * 1000L / (now - t0));
+                    frames = 0;
+                    t0 = now;
+                }
+                notifyLiveViewFrame(jpeg, bmp.getWidth(), bmp.getHeight(), fps);
+                bmp.recycle();
+                Thread.sleep(25);
+            } catch (InterruptedException ie) {
+                break;
+            } catch (Exception e) {
+                diag("liveview loop error: " + e.getMessage());
+                try { Thread.sleep(60); } catch (InterruptedException ie2) { break; }
+            }
+        }
+        notifyLiveViewStatus("stopped");
+        diag("Live view native loop stopped");
+    }
+
+    /** Push a decoded live view JPEG frame to JS (AlphaBooth: liveFrame StateFlow). */
+    private void notifyLiveViewFrame(byte[] jpeg, int w, int h, int fps) {
+        try {
+            JSObject data = new JSObject();
+            data.put("event", "liveViewFrame");
+            data.put("base64", Base64.encodeToString(jpeg, Base64.NO_WRAP));
+            data.put("mime_type", "image/jpeg");
+            data.put("size", jpeg.length);
+            data.put("width", w);
+            data.put("height", h);
+            data.put("fps", fps);
+            notifyListeners("liveViewFrame", data);
+        } catch (Exception ignored) {}
+    }
+
+    /** Push live view status/hint text to JS (AlphaBooth: exposure.liveViewHint). */
+    private void notifyLiveViewStatus(String status) {
+        try {
+            JSObject data = new JSObject();
+            data.put("event", "liveViewStatus");
+            data.put("status", status);
+            notifyListeners("liveViewStatus", data);
+        } catch (Exception ignored) {}
     }
 
     @PluginMethod
@@ -1657,28 +1925,40 @@ public class PTPCameraNativePlugin extends Plugin {
                 eventDrainThread = null;
             }
         } catch (Exception ignored) {}
-        isSonySdioActive = false;
+        // v5.1.0: stop the native live view loop before closing the session
+        liveviewRunning = false;
         try {
-            if (sessionOpen && connection != null) {
-                try {
-                    sendCommandAndReceive(OP_CLOSE_SESSION, new int[0], 400);
-                } catch (Exception ignored) {}
+            if (liveviewThread != null) {
+                liveviewThread.interrupt();
+                liveviewThread = null;
             }
         } catch (Exception ignored) {}
-        try {
-            if (ptpInterface != null && connection != null) {
-                connection.releaseInterface(ptpInterface);
-            }
-        } catch (Exception ignored) {}
-        try { if (connection != null) connection.close(); } catch (Exception ignored) {}
-        sessionOpen = false;
-        liveViewEnabled = false;
-        liveviewProbeEnabled = true;
-        connection = null;
-        ptpInterface = null;
-        endpointIn = null;
-        endpointOut = null;
-        endpointInterrupt = null;
-        currentDevice = null;
+        // v5.1.0: ioLock — serialize the close sequence so the live view loop can
+        // never be mid-GetObject while we tear the interface/connection down.
+        synchronized (ioLock) {
+            isSonySdioActive = false;
+            try {
+                if (sessionOpen && connection != null) {
+                    try {
+                        sendCommandAndReceive(OP_CLOSE_SESSION, new int[0], 400);
+                    } catch (Exception ignored) {}
+                }
+            } catch (Exception ignored) {}
+            try {
+                if (ptpInterface != null && connection != null) {
+                    connection.releaseInterface(ptpInterface);
+                }
+            } catch (Exception ignored) {}
+            try { if (connection != null) connection.close(); } catch (Exception ignored) {}
+            sessionOpen = false;
+            liveViewEnabled = false;
+            liveviewProbeEnabled = true;
+            connection = null;
+            ptpInterface = null;
+            endpointIn = null;
+            endpointOut = null;
+            endpointInterrupt = null;
+            currentDevice = null;
+        }
     }
 }
