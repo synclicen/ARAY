@@ -1510,3 +1510,28 @@ Verifikasi:
 - javac tidak tersedia di sandbox — compile diverifikasi GitHub Actions.
 
 Build: tag android-v1.0.141 → GitHub Actions.
+
+BUILD RESULT (android-v1.0.141):
+- Run 52041734489: SUCCESS — Java kompil OK (javac verifikasi di CI).
+- ARAY-Android-1.0.141-release.apk (28.3 MB)
+  https://github.com/synclicen/ARAY/releases/download/android-v1.0.141/ARAY-Android-1.0.141-release.apk
+- ARAY-Android-1.0.141-debug.apk (30.9 MB)
+- Release: https://github.com/synclicen/ARAY/releases/tag/android-v1.0.141
+
+APA YANG BERBEDA DARI v1.0.140 (kenapa live view masih hitam di v140):
+v140 menjalankan live view dari JavaScript: setInterval(100ms) → getLiveViewFrame()
+async → Capacitor thread pool → TRANSAKSI PTP KONKUREN di USB bulk pipe → response
+saling mencuri → stream rusak → frame tak pernah ter-decode → poller mati setelah 30
+kegagalan → hitam permanen. Capture tetap jalan karena poller sudah mati dulu.
+v141: loop live view SEKUENSIAL di thread native tunggal (paritas 1:1 AlphaBooth —
+delay, probe, counter, clearEndpointHalt recovery, ioLock) + frame via event
+'liveViewFrame'. Capture & live view tak pernah lagi bertabrakan (isCapturingPhoto →
+loop skip 80ms — persis AlphaBooth).
+
+LANGKAH USER:
+1. Install v1.0.141 (update langsung dari v1.0.140 — signature sama).
+2. Sony A7 IV: USB Connection = PC Remote (sudah terbukti bekerja — capture sukses).
+3. Booth → live view seharusnya MUNCUL (frame JPEG ~25-40fps).
+4. Tekan shutter fisik → capture seperti biasa; live view pause otomatis lalu lanjut.
+5. Kalau masih hitam: Settings → Test PTP Connection → screenshot alert
+   (diag_log kini berisi baris "Live View respons 0x…/clearEndpointHalt" dari loop).
