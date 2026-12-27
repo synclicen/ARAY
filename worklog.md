@@ -1369,3 +1369,71 @@ CARA PAKAI:
 
 Physical shutter di kamera juga sekarang terdeteksi (event drain loop) —
 tekan tombol shutter fisik di Sony → ARAY otomatis capture!
+
+---
+Task ID: alphabooth-exact-port-v140
+Agent: main
+Task: User: "tetap gagal! ... hanya tiru sistem kamera yang ada pada alphabooth yang sudah pasti berhasil. tidak perlu improvisasi! pastikan sistem itu terpasang di ARAY sebagai pilihan kamera!"
+
+RE-AUDIT LENGKAP (ground truth dari bytecode APK — androguard, decompiler DAD terbukti tidak andal):
+
+DECOMPILER vs BYTECODE — bytecode selalu menang:
+- Dekompiler menampilkan array "{1,1}" dan "{-16383,-16383}" — SALAH.
+- Raw instructions (filled-new-array/range + operand count) membuktikan:
+  OpenSession params = {1} SATU elemen; GetObjectInfo/GetObject params = {-16383} SATU elemen.
+
+TEMUAN KRITIS #1 — HANDLE SONY 32-BIT (INILAH AKAR MASALAH):
+- GetObjectInfo/GetObject untuk foto tertangkap memakai handle 0xFFFFC001
+  (Java int -16383) BUKAN 0xC001 seperti port v4.9.0!
+- Live view memakai 0xFFFFC002 (Java int -16382) BUKAN 0xC002!
+- Port v4.9.0 mengirim 0x0000C001 → Sony menolak semua capture + live view.
+
+TEMUAN KRITIS #2 — SDIO handshake versi FIXED:
+- Kandidat versi = listOf(200, 300) — FIXED, bukan scan improvisasi.
+- delay(60) setelah phase 1 dan phase 2; delay(150) setelah phase 3.
+- GetAllExtDeviceInfo(37385, {} KOSONG, 3000ms).
+- SDIO aktif hanya jika GetExtDeviceInfo code ∈ {0x2001, 0x201E}.
+
+TEMUAN KRITIS #3 — openSessionWithRecovery lengkap:
+- Pre-session GetDeviceInfo probe (auto-TID, 2500ms) → parseModelFromDeviceInfo.
+- Gagal → "Info pra-sesi dilewati..." + clearHalt×2 + drain.
+- Attempt 2: "Percobaan #2: Clear HALT endpoint & tunggu 300ms..."
+- Attempt 3: "Percobaan #3: PTP DeviceReset (0x21/0x66) & ulangi..." — v4.9.0 TIDAK PUNYA device reset!
+- 0x201E → CloseSession(TID=1, 1500ms) → retry 2500ms.
+- Gagal total → "Gagal mengirim perintah PTP 0x1002 setelah 3 percobaan... PC Remote... kabel data..."
+
+TEMUAN #4 — pollSonyCapturedObject presisi:
+- GetObjectInfo(0xFFFFC001, 1500ms) → size = u32 @ offset 8.
+- GetObject(0xFFFFC001, 15000ms) jika size>0 || objectAddedFlag.
+- Interval poll 220ms. Timeout 20s → pesan "Waktu tunggu habis... Still Img. Save Dest."
+- "Foto asli penuh diterima dari Sony A7 (X MB)."
+
+TEMUAN #5 — live view polling per frame:
+- Probe GetObjectInfo(0xFFFFC002, 1000ms); OperationNotSupported(0x2005) → probe off.
+- GetObject(0xFFFFC002, 1800ms) → extractEmbeddedJpeg.
+- Header live view: 8 byte [u32 offset][u32 length] lalu JPEG.
+
+TEMUAN #6 — event drain loop: bulkTransfer timeout 250ms + sleep 60ms.
+
+TEMUAN #7 — parseModelFromDeviceInfo + skipPtpUInt16Array: jumlah array = getInt (u32).
+
+TEMUAN #8 — findPreferredPtpInterface: 3-tier saja (v4.9.0 punya fallback tier-4 ekstra) — dihapus.
+
+REWRITE TOTAL PTPCameraNativePlugin.java (v1.0.140/ptp-v5.0.0-alphabooth):
+- Semua konstanta, urutan panggilan, timeout, delay, retry, dan pesan disalin persis.
+- HANDLE_SONY_CAPTURED = 0xFFFFC001; HANDLE_SONY_LIVEVIEW = 0xFFFFC002.
+- sendCommandAndReceive / readResponseContainer / sendCommandWithData / sendControlCommand
+  / sendPtpDeviceReset / clearEndpointHalt / drainStaleBulkIn / extractEmbeddedJpeg — exact.
+- openSessionWithRecovery + initSonySdioHandshake + captureSonyViaShutter + pollSonyCapturedObject — exact.
+- Live view: probe + GetObject(0xFFFFC002). Event drain 250ms.
+- Fallback capture standard PTP tetap ada (non-Sony / SDIO off).
+
+Booth.tsx: listener 'physicalShutter' (notifyListeners dari plugin) → trigger runCountdown
+dengan cooldown 3 detik — paritas fitur AlphaBooth (tekan shutter fisik di kamera → ARAY capture).
+
+Verifikasi:
+- Brace/paren balance OK (316/1008/74), semua method ada, konstanta kritis ada.
+- tsc Booth.tsx: blok baru bersih (error hanya pre-existing window.aray/@shared).
+- javac tak tersedia di sandbox (JRE saja) — build GitHub Actions jadi verifikasi kompilasi.
+
+Build: tag android-v1.0.140 → GitHub Actions.

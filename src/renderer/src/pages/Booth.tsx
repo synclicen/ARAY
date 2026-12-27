@@ -1793,6 +1793,48 @@ export function BoothPage() {
     }
   }, [phase, startCamera, settings?.palm_trigger])
 
+  // ─────────────────────────────────────────────────────────────
+  // v5.0.0 (AlphaBooth parity): PTP physical shutter trigger.
+  // PTPCameraNativePlugin's event drain loop detects ObjectAdded events from the
+  // DSLR's physical shutter button (when not capturing) and emits
+  // 'physicalShutter' via Capacitor notifyListeners. Press the shutter on the
+  // Sony A7 body → ARAY starts the capture sequence (like AlphaBooth).
+  // ─────────────────────────────────────────────────────────────
+  const ptpPhaseRef = useRef(phase)
+  ptpPhaseRef.current = phase
+  const ptpRecordingRef = useRef(isRecording)
+  ptpRecordingRef.current = isRecording
+  const ptpRunCountdownRef = useRef(runCountdown)
+  ptpRunCountdownRef.current = runCountdown
+  const ptpShutterCooldownRef = useRef(0)
+
+  useEffect(() => {
+    const cap = (window as any).Capacitor
+    const plugin = cap?.Plugins?.PTPCameraNative
+    if (!plugin || typeof plugin.addListener !== 'function') return
+    let sub: any = null
+    let cancelled = false
+    try {
+      plugin.addListener('physicalShutter', () => {
+        if (cancelled) return
+        if (!ptpActiveRef.current) return
+        if (ptpPhaseRef.current !== 'preview' && ptpPhaseRef.current !== 'greeting') return
+        if (ptpRecordingRef.current) return
+        const now = Date.now()
+        if (now - ptpShutterCooldownRef.current < 3000) return
+        ptpShutterCooldownRef.current = now
+        console.log('[Booth] PTP physical shutter → trigger capture sequence')
+        try { ptpRunCountdownRef.current?.() } catch (e) {
+          console.warn('[Booth] PTP physical shutter trigger failed:', e)
+        }
+      }).then((s: any) => { sub = s }).catch(() => {})
+    } catch { /* listener API unavailable */ }
+    return () => {
+      cancelled = true
+      try { sub?.remove?.() } catch {}
+    }
+  }, [])
+
   // v4.6.8 P2#9: Auto-recover camera saat app resume dari background.
   // Android WebView pause camera saat app background. Saat resume, stream mati
   // tapi streamRef masih reference stream lama → video.play() fail.
