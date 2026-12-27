@@ -1437,3 +1437,27 @@ Verifikasi:
 - javac tak tersedia di sandbox (JRE saja) — build GitHub Actions jadi verifikasi kompilasi.
 
 Build: tag android-v1.0.140 → GitHub Actions.
+
+BUILD RESULT (android-v1.0.140):
+- Run 52037625612: SUCCESS (~3.5 menit)
+- ARAY-Android-1.0.140-release.apk (28 MB)
+  https://github.com/synclicen/ARAY/releases/download/android-v1.0.140/ARAY-Android-1.0.140-release.apk
+- ARAY-Android-1.0.140-debug.apk (30 MB)
+- Release: https://github.com/synclicen/ARAY/releases/tag/android-v1.0.140
+
+APA YANG BERBEDA DARI v1.0.139 (kenapa v139 masih gagal):
+v139 mem-port dari hasil decompile jadx yang ternyata MENIPU (decompiler me-render
+array salah). Audit bytecode langsung menemukan handle Sony yang benar adalah
+32-bit 0xFFFFC001/0xFFFFC002 — v139 kirim 0xC001/0xC002 → semua operasi Sony
+ditolak kamera. v140 = salinan bytecode asli: handle benar + SDIO fixed [200,300]
++ recovery lengkap + delay presisi + pesan error sama persis AlphaBooth.
+
+LANGKAH USER:
+1. Uninstall ARAY lama, install v1.0.140
+2. Sony A7 IV: Menu → Setup → USB Connection → PC Remote
+3. Settings ARAY → Camera source → "Direct USB DSLR — Sony Alpha (USB PC Remote)"
+4. Scan & pilih kamera → approve dialog USB
+5. Booth → live view muncul; tap capture → foto full-res dari DSLR
+   Bonus: tekan tombol shutter fisik di kamera → ARAY otomatis capture.
+6. Kalau masih gagal: Settings → "Test PTP Connection" → screenshot alert
+   (sekarang berisi diag_log baris-per-baris: phase SDIO, kode PTP, dsb.)
