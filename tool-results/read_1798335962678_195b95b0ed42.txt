@@ -1,0 +1,1685 @@
+     1→package com.aray.booth;
+     2→
+     3→import android.app.PendingIntent;
+     4→import android.content.BroadcastReceiver;
+     5→import android.content.Context;
+     6→import android.content.Intent;
+     7→import android.content.IntentFilter;
+     8→import android.hardware.usb.UsbConstants;
+     9→import android.hardware.usb.UsbDevice;
+    10→import android.hardware.usb.UsbDeviceConnection;
+    11→import android.hardware.usb.UsbEndpoint;
+    12→import android.hardware.usb.UsbInterface;
+    13→import android.hardware.usb.UsbManager;
+    14→import android.os.Build;
+    15→import android.os.SystemClock;
+    16→import android.util.Base64;
+    17→import android.util.Log;
+    18→import com.getcapacitor.JSObject;
+    19→import com.getcapacitor.Plugin;
+    20→import com.getcapacitor.PluginCall;
+    21→import com.getcapacitor.PluginMethod;
+    22→import com.getcapacitor.annotation.CapacitorPlugin;
+    23→import org.json.JSONArray;
+    24→import org.json.JSONObject;
+    25→import java.io.ByteArrayOutputStream;
+    26→import java.nio.ByteBuffer;
+    27→import java.nio.ByteOrder;
+    28→import java.util.Arrays;
+    29→import java.util.HashMap;
+    30→import java.util.Locale;
+    31→import java.util.Map;
+    32→
+    33→/**
+    34→ * ARAY PTP Camera Plugin — Direct USB DSLR via PTP (Picture Transfer Protocol).
+    35→ *
+    36→ * v5.0.0 — EXACT PORT of AlphaBooth.apk com.example.camera.SonyUsbPtpController.
+    37→ * This file is a faithful, line-by-line translation of the AlphaBooth implementation
+    38→ * (audited directly from the APK bytecode via androguard — constants, call sequence,
+    39→ * timeouts, delays, retry strategy and log messages are copied exactly).
+    40→ *
+    41→ * The audit of the previous port (v4.9.0) found these deviations from AlphaBooth,
+    42→ * all fixed here:
+    43→ *   1. Sony object handles must be 32-bit: 0xFFFFC001 (captured) / 0xFFFFC002
+    44→ *      (live view) — previous port used 16-bit 0xC001/0xC002 → Sony A7 rejected.
+    45→ *   2. SDIO version negotiation uses the fixed candidate list [200, 300]
+    46→ *      (NOT an improvised scan).
+    47→ *   3. SDIO is "active" only when GetExtDeviceInfo returns OK/SessionAlreadyOpen.
+    48→ *   4. Exact delays in the SDIO handshake: 60ms / 60ms / 150ms.
+    49→ *   5. GetAllExtDeviceInfo is called with EMPTY params and 3000ms timeout.
+    50→ *   6. OpenSession: pre-session GetDeviceInfo probe, 3-attempt recovery
+    51→ *      (attempt 2 = clear HALT + drain + 300ms; attempt 3 = PTP DeviceReset
+    52→ *      0x21/0x66), SessionAlreadyOpen recovery via CloseSession(TID=1, 1500ms).
+    53→ *   7. Live view: GetObjectInfo probe (0xFFFFC002, 1000ms) → GetObject
+    54→ *      (0xFFFFC002, 1800ms) — exactly like AlphaBooth's startLiveviewPolling.
+    55→ *   8. Capture poll: GetObjectInfo(1500ms) / GetObject(15000ms), size parsed at
+    56→ *      offset 8, poll interval 220ms, total 20s.
+    57→ *   9. Event drain loop: 250ms interrupt reads + 60ms sleep.
+    58→ *
+    59→ * All credit for the Sony PC Remote protocol logic: AlphaBooth.
+    60→ */
+    61→@CapacitorPlugin(name = "PTPCameraNative")
+    62→public class PTPCameraNativePlugin extends Plugin {
+    63→    private static final String TAG = "PTPCameraNative";
+    64→    private static final String ACTION_USB_PERMISSION = "com.aray.booth.USB_PERMISSION_PTP";
+    65→
+    66→    private static final String PLUGIN_VERSION = "v1.0.140/ptp-v5.0.0-alphabooth";
+    67→
+    68→    // ═════════════════════════════════════════════════════════════════
+    69→    // Constants — COPIED EXACTLY from AlphaBooth SonyUsbPtpController
+    70→    // ═════════════════════════════════════════════════════════════════
+    71→    private static final int EVENT_OBJECT_ADDED = 16386;              // 0x4002
+    72→    private static final int EVENT_SONY_OBJECT_ADDED = 49665;         // 0xC201
+    73→    private static final int HANDLE_SONY_CAPTURED = 0xFFFFC001;       // -16383 — 32-bit pseudo-handle!
+    74→    private static final int HANDLE_SONY_LIVEVIEW = 0xFFFFC002;       // -16382 — 32-bit pseudo-handle!
+    75→    private static final int OP_CLOSE_SESSION = 4099;                 // 0x1003
+    76→    private static final int OP_GET_DEVICE_INFO = 4097;               // 0x1001
+    77→    private static final int OP_GET_OBJECT = 4105;                    // 0x1009
+    78→    private static final int OP_GET_OBJECT_HANDLES = 4103;            // 0x1007
+    79→    private static final int OP_GET_OBJECT_INFO = 4104;               // 0x1008
+    80→    private static final int OP_INITIATE_CAPTURE = 4110;               // 0x100E
+    81→    private static final int OP_OPEN_SESSION = 4098;                   // 0x1002
+    82→    private static final int OP_SONY_CONTROL_DEVICE = 37383;           // 0x9207
+    83→    private static final int OP_SONY_GET_ALL_EXT_DEVICE_INFO = 37385; // 0x9209
+    84→    private static final int OP_SONY_GET_EXT_DEVICE_INFO = 37378;     // 0x9202
+    85→    private static final int OP_SONY_SDIO_CONNECT = 37377;             // 0x9201
+    86→    private static final int PROP_SONY_SHUTTER_S1 = 53953;             // 0xD2E1
+    87→    private static final int PROP_SONY_SHUTTER_S2 = 53954;             // 0xD2E2
+    88→    private static final int RESP_DEVICE_BUSY = 8217;                 // 0x2019
+    89→    private static final int RESP_OK = 8193;                           // 0x2001
+    90→    private static final int RESP_OPERATION_NOT_SUPPORTED = 8197;     // 0x2005
+    91→    private static final int RESP_SESSION_ALREADY_OPEN = 8222;        // 0x201E
+    92→    private static final int SONY_VENDOR_ID = 1356;                   // 0x054C
+    93→    private static final int TYPE_COMMAND = 1;
+    94→    private static final int TYPE_DATA = 2;
+    95→    private static final int TYPE_EVENT = 4;
+    96→
+    97→    // Canon / Nikon live view ops (unchanged from previous versions)
+    98→    private static final int PTP_OC_CANON_RemoteLiveView = 0x9116;
+    99→    private static final int PTP_OC_CANON_GetLiveViewImage = 0x9120;
+   100→    private static final int PTP_OC_NIKON_GetLiveViewImage = 0x9201;
+   101→
+   102→    // ─── State ─────────────────────────────────────────────────────
+   103→    private UsbManager usbManager;
+   104→    private UsbDevice currentDevice;          // AlphaBooth: activeDevice
+   105→    private UsbDeviceConnection connection;
+   106→    private UsbInterface ptpInterface;         // AlphaBooth: usbInterface
+   107→    private UsbEndpoint endpointIn;            // AlphaBooth: epIn
+   108→    private UsbEndpoint endpointOut;           // AlphaBooth: epOut
+   109→    private UsbEndpoint endpointInterrupt;     // AlphaBooth: epInt
+   110→    private int transactionId = 1;             // AlphaBooth: transactionId
+   111→    private boolean sessionOpen = false;
+   112→    // AlphaBooth: isSonySdioActive
+   113→    private volatile boolean isSonySdioActive = false;
+   114→    // AlphaBooth: sdioVersion (successful GetExtDeviceInfo candidate: 200 or 300)
+   115→    private int sdioVersion = 0;
+   116→    private volatile boolean objectAddedFlag = false;
+   117→    private volatile boolean isCapturingPhoto = false;
+   118→    // AlphaBooth startLiveviewPolling: probe disabled after OperationNotSupported
+   119→    private volatile boolean liveviewProbeEnabled = true;
+   120→    private volatile boolean liveViewEnabled = false;
+   121→    // Event drain thread (AlphaBooth: eventDrainJob)
+   122→    private Thread eventDrainThread = null;
+   123→    // Diagnostic log (surfaced through getPluginInfo)
+   124→    private final StringBuilder diagLog = new StringBuilder();
+   125→    private int lastPtpResponseCode = 0;
+   126→    private String lastPtpResponseName = "";
+   127→
+   128→    private void diag(String msg) {
+   129→        Log.i(TAG, msg);
+   130→        synchronized (diagLog) {
+   131→            diagLog.append(msg).append('\n');
+   132→            int nl = 0, idx;
+   133→            for (idx = diagLog.length() - 1; idx >= 0 && nl <= 41; idx--) {
+   134→                if (diagLog.charAt(idx) == '\n') nl++;
+   135→            }
+   136→            if (idx > 0) diagLog.delete(0, idx + 1);
+   137→        }
+   138→    }
+   139→
+   140→    private String getDiagLog() {
+   141→        synchronized (diagLog) {
+   142→            return diagLog.toString();
+   143→        }
+   144→    }
+   145→
+   146→    // Permission synchronization (unchanged from v4.8.1)
+   147→    private final Object permissionLock = new Object();
+   148→    private boolean permissionResponseReceived = false;
+   149→    private boolean permissionGranted = false;
+   150→
+   151→    private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
+   152→        @Override
+   153→        public void onReceive(Context context, Intent intent) {
+   154→            String action = intent.getAction();
+   155→            if (ACTION_USB_PERMISSION.equals(action)) {
+   156→                UsbDevice device = (UsbDevice) intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+   157→                boolean granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false);
+   158→                synchronized (permissionLock) {
+   159→                    permissionResponseReceived = true;
+   160→                    permissionGranted = granted;
+   161→                    permissionLock.notifyAll();
+   162→                }
+   163→            } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)) {
+   164→                UsbDevice device = (UsbDevice) intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+   165→                if (currentDevice != null && device != null
+   166→                        && currentDevice.getDeviceName().equals(device.getDeviceName())) {
+   167→                    closeCameraInternal();
+   168→                }
+   169→            }
+   170→        }
+   171→    };
+   172→
+   173→    // ═════════════════════════════════════════════════════════════════
+   174→    // Plugin lifecycle
+   175→    // ═════════════════════════════════════════════════════════════════
+   176→    @Override
+   177→    public void load() {
+   178→        super.load();
+   179→        try {
+   180→            usbManager = (UsbManager) getContext().getSystemService(Context.USB_SERVICE);
+   181→            IntentFilter filter = new IntentFilter(ACTION_USB_PERMISSION);
+   182→            filter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
+   183→            filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
+   184→            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+   185→                getContext().registerReceiver(usbReceiver, filter, Context.RECEIVER_EXPORTED);
+   186→            } else {
+   187→                getContext().registerReceiver(usbReceiver, filter);
+   188→            }
+   189→            Log.i(TAG, "PTPCameraNativePlugin loaded — " + PLUGIN_VERSION);
+   190→        } catch (Exception e) {
+   191→            Log.e(TAG, "Failed to register USB receiver", e);
+   192→        }
+   193→    }
+   194→
+   195→    @Override
+   196→    protected void handleOnDestroy() {
+   197→        try {
+   198→            closeCameraInternal();
+   199→            getContext().unregisterReceiver(usbReceiver);
+   200→        } catch (Exception e) { /* ignore */ }
+   201→        super.handleOnDestroy();
+   202→    }
+   203→
+   204→    // ═════════════════════════════════════════════════════════════════
+   205→    // Capacitor-exposed methods
+   206→    // ═════════════════════════════════════════════════════════════════
+   207→
+   208→    @PluginMethod
+   209→    public void initCamera(PluginCall call) {
+   210→        JSObject ret = new JSObject();
+   211→        ret.put("ok", true);
+   212→        ret.put("message", "PTP plugin ready");
+   213→        ret.put("version", PLUGIN_VERSION);
+   214→        call.resolve(ret);
+   215→    }
+   216→
+   217→    @PluginMethod
+   218→    public void getPluginInfo(PluginCall call) {
+   219→        JSObject ret = new JSObject();
+   220→        ret.put("version", PLUGIN_VERSION);
+   221→        ret.put("session_open", sessionOpen);
+   222→        ret.put("sony_sdio_active", isSonySdioActive);
+   223→        ret.put("sony_sdio_version", sdioVersion);
+   224→        ret.put("last_response_code", lastPtpResponseCode);
+   225→        ret.put("last_response_name", lastPtpResponseName);
+   226→        ret.put("current_device", currentDevice != null ? describeDevice(currentDevice) : null);
+   227→        ret.put("diag_log", getDiagLog());
+   228→        call.resolve(ret);
+   229→    }
+   230→
+   231→    @PluginMethod
+   232→    public void enumerateCameras(PluginCall call) {
+   233→        try {
+   234→            if (usbManager == null) {
+   235→                usbManager = (UsbManager) getContext().getSystemService(Context.USB_SERVICE);
+   236→            }
+   237→            HashMap<String, UsbDevice> deviceList = usbManager.getDeviceList();
+   238→            JSONArray cameras = new JSONArray();
+   239→
+   240→            for (UsbDevice device : deviceList.values()) {
+   241→                if (!isPTPDevice(device)) continue;
+   242→
+   243→                JSONObject cam = new JSONObject();
+   244→                String id = buildDeviceId(device);
+   245→                cam.put("id", id);
+   246→                cam.put("deviceName", device.getDeviceName());
+   247→                cam.put("label", describeDevice(device));
+   248→                cam.put("vendor_id", device.getVendorId());
+   249→                cam.put("product_id", device.getProductId());
+   250→                cam.put("vendor_name", lookupVendorName(device.getVendorId()));
+   251→                cam.put("is_ptp", true);
+   252→                cam.put("has_permission", usbManager.hasPermission(device));
+   253→                cameras.put(cam);
+   254→            }
+   255→
+   256→            JSObject ret = new JSObject();
+   257→            ret.put("cameras", cameras);
+   258→            call.resolve(ret);
+   259→        } catch (Exception e) {
+   260→            Log.e(TAG, "enumerateCameras failed", e);
+   261→            call.reject("enumerateCameras failed: " + e.getMessage());
+   262→        }
+   263→    }
+   264→
+   265→    @PluginMethod
+   266→    public void requestPermission(PluginCall call) {
+   267→        String deviceId = call.getString("deviceId");
+   268→        if (deviceId == null) { call.reject("deviceId required"); return; }
+   269→
+   270→        UsbDevice device = findDeviceById(deviceId);
+   271→        if (device == null) { call.reject("Device not found: " + deviceId); return; }
+   272→
+   273→        if (usbManager.hasPermission(device)) {
+   274→            permissionGranted = true;
+   275→            JSObject ret = new JSObject();
+   276→            ret.put("granted", true);
+   277→            call.resolve(ret);
+   278→            return;
+   279→        }
+   280→
+   281→        synchronized (permissionLock) {
+   282→            permissionResponseReceived = false;
+   283→            permissionGranted = false;
+   284→        }
+   285→
+   286→        try {
+   287→            PendingIntent pi = buildPendingIntent();
+   288→            usbManager.requestPermission(device, pi);
+   289→        } catch (Exception e) {
+   290→            call.reject("requestPermission failed: " + e.getMessage());
+   291→            return;
+   292→        }
+   293→
+   294→        boolean granted = false;
+   295→        synchronized (permissionLock) {
+   296→            long deadline = System.currentTimeMillis() + 30000;
+   297→            while (!permissionResponseReceived && System.currentTimeMillis() < deadline) {
+   298→                try {
+   299→                    long wait = deadline - System.currentTimeMillis();
+   300→                    permissionLock.wait(Math.max(wait, 1L));
+   301→                } catch (InterruptedException e) { break; }
+   302→            }
+   303→            granted = permissionGranted && permissionResponseReceived;
+   304→        }
+   305→
+   306→        JSObject ret = new JSObject();
+   307→        ret.put("granted", granted);
+   308→        if (!granted) {
+   309→            ret.put("message", permissionResponseReceived
+   310→                    ? "USB permission denied by user"
+   311→                    : "USB permission dialog timed out (30s)");
+   312→        }
+   313→        call.resolve(ret);
+   314→    }
+   315→
+   316→    @PluginMethod
+   317→    public void hasPermission(PluginCall call) {
+   318→        String deviceId = call.getString("deviceId");
+   319→        JSObject ret = new JSObject();
+   320→        if (deviceId == null) { ret.put("granted", false); call.resolve(ret); return; }
+   321→        UsbDevice device = findDeviceById(deviceId);
+   322→        ret.put("granted", device != null && usbManager.hasPermission(device));
+   323→        call.resolve(ret);
+   324→    }
+   325→
+   326→    /**
+   327→     * openCamera(deviceId) — AlphaBooth openAndConnect() sequence, copied exactly:
+   328→     *
+   329→     *   1. disconnectInternal()
+   330→     *   2. log "USB {name} VID:0x{vid} PID:0x{pid} [{ifaces}]"
+   331→     *   3. findPreferredPtpInterface (3-tier)
+   332→     *      - null → Mass Storage / UVC / no-PTP diagnostics
+   333→     *   4. endpoints: bulk OUT, bulk IN, interrupt IN
+   334→     *   5. usbManager.openDevice → claimInterface(iface, FORCE=true) → setInterface
+   335→     *   6. transactionId = 1
+   336→     *   7. clearEndpointHalt(epOut), clearEndpointHalt(epIn), [epInt]
+   337→     *   8. delay(200)
+   338→     *   9. drainStaleBulkIn
+   339→     *  10. openSessionWithRecovery  (pre-probe + 3 attempts + recovery)
+   340→     *  11. Sony only: initSonySdioHandshake → isSonySdioActive
+   341→     *  12. if SDIO active → startEventDrainLoop
+   342→     */
+   343→    @PluginMethod
+   344→    public void openCamera(PluginCall call) {
+   345→        String deviceId = call.getString("deviceId");
+   346→        if (deviceId == null) { call.reject("deviceId required"); return; }
+   347→
+   348→        try {
+   349→            closeCameraInternal();
+   350→
+   351→            UsbDevice device = findDeviceById(deviceId);
+   352→            if (device == null) {
+   353→                call.reject("PTP device not found: " + deviceId + ". Re-scan in Settings.");
+   354→                return;
+   355→            }
+   356→
+   357→            if (!usbManager.hasPermission(device)) {
+   358→                synchronized (permissionLock) {
+   359→                    permissionResponseReceived = false;
+   360→                    permissionGranted = false;
+   361→                }
+   362→                try {
+   363→                    PendingIntent pi = buildPendingIntent();
+   364→                    usbManager.requestPermission(device, pi);
+   365→                } catch (Exception ignored) {}
+   366→                synchronized (permissionLock) {
+   367→                    long deadline = System.currentTimeMillis() + 30000;
+   368→                    while (!permissionResponseReceived && System.currentTimeMillis() < deadline) {
+   369→                        try {
+   370→                            long wait = deadline - System.currentTimeMillis();
+   371→                            permissionLock.wait(Math.max(wait, 1L));
+   372→                        } catch (InterruptedException e) { break; }
+   373→                    }
+   374→                }
+   375→                if (!usbManager.hasPermission(device)) {
+   376→                    call.reject(
+   377→                        "USB permission not granted for " + deviceId + ". " +
+   378→                        (permissionResponseReceived
+   379→                            ? "User denied or dismissed the dialog."
+   380→                            : "Permission dialog timed out (30s). Try again.")
+   381→                    );
+   382→                    return;
+   383→                }
+   384→            }
+   385→
+   386→            diag("=== openCamera: " + describeDevice(device) + " [" + buildInterfaceSummary(device) + "] ===");
+   387→
+   388→            // Step 1: find PTP interface (AlphaBooth findPreferredPtpInterface — 3-tier)
+   389→            ptpInterface = findPreferredPtpInterface(device);
+   390→            if (ptpInterface == null) {
+   391→                boolean hasMassStorage = false, hasUvc = false;
+   392→                int ifaceCount = device.getInterfaceCount();
+   393→                for (int i = 0; i < ifaceCount; i++) {
+   394→                    int cls = device.getInterface(i).getInterfaceClass();
+   395→                    if (cls == 8) hasMassStorage = true;
+   396→                    if (cls == 14) hasUvc = true;
+   397→                }
+   398→                String hint;
+   399→                if (hasMassStorage) {
+   400→                    hint = "Kamera Sony terdeteksi dalam mode Mass Storage (MSC), bukan PC Remote. Di kamera buka: Menu → Setup/Network → USB Connection → pilih 'PC Remote', lalu cabut & colok ulang kabel.";
+   401→                } else if (hasUvc) {
+   402→                    hint = "Kamera Sony terdeteksi dalam mode USB Streaming (UVC Webcam), bukan PTP PC Remote. Ubah mode USB kamera ke 'PC Remote'.";
+   403→                } else {
+   404→                    hint = "Antarmuka PTP Still Image (Class 0x06) tidak ditemukan pada perangkat (" + buildInterfaceSummary(device) + "). Pastikan USB Connection kamera diset ke 'PC Remote'.";
+   405→                }
+   406→                call.reject(hint);
+   407→                return;
+   408→            }
+   409→
+   410→            // Step 2: endpoints — bulk OUT / bulk IN / interrupt IN
+   411→            endpointIn = null; endpointOut = null; endpointInterrupt = null;
+   412→            int n = ptpInterface.getEndpointCount();
+   413→            for (int i = 0; i < n; i++) {
+   414→                UsbEndpoint ep = ptpInterface.getEndpoint(i);
+   415→                int type = ep.getType();
+   416→                int dir = ep.getDirection();
+   417→                if (type == UsbConstants.USB_ENDPOINT_XFER_BULK && dir == UsbConstants.USB_DIR_OUT) {
+   418→                    endpointOut = ep;
+   419→                } else if (type == UsbConstants.USB_ENDPOINT_XFER_BULK && dir == UsbConstants.USB_DIR_IN) {
+   420→                    endpointIn = ep;
+   421→                } else if (type == UsbConstants.USB_ENDPOINT_XFER_INT && dir == UsbConstants.USB_DIR_IN) {
+   422→                    endpointInterrupt = ep;
+   423→                }
+   424→            }
+   425→            if (endpointOut == null || endpointIn == null) {
+   426→                call.reject("Endpoint bulk IN/OUT PTP tidak lengkap pada antarmuka kamera.");
+   427→                return;
+   428→            }
+   429→
+   430→            // Step 3: open + claim (FORCE)
+   431→            connection = usbManager.openDevice(device);
+   432→            if (connection == null) {
+   433→                call.reject("Gagal membuka koneksi USB. Pastikan izin akses diberikan & kabel OTG mendukung data.");
+   434→                return;
+   435→            }
+   436→            if (!connection.claimInterface(ptpInterface, true)) {
+   437→                connection.close(); connection = null;
+   438→                call.reject("Tidak dapat mengklaim antarmuka PTP. Tutup aplikasi kamera/MTP lain lalu coba lagi.");
+   439→                return;
+   440→            }
+   441→            try {
+   442→                boolean si = connection.setInterface(ptpInterface);
+   443→                diag("setInterface: " + si);
+   444→            } catch (Exception e) {
+   445→                diag("setInterface failed (non-fatal): " + e.getMessage());
+   446→            }
+   447→
+   448→            currentDevice = device;
+   449→            transactionId = 1;
+   450→            diag("Klaim IF" + ptpInterface.getId()
+   451→                + " (OUT:0x" + Integer.toHexString(endpointOut.getAddress()) + "/" + endpointOut.getMaxPacketSize() + "B"
+   452→                + ", IN:0x" + Integer.toHexString(endpointIn.getAddress()) + "/" + endpointIn.getMaxPacketSize() + "B)");
+   453→
+   454→            // Step 4: clear HALT on all endpoints (CLEAR_FEATURE / ENDPOINT_HALT)
+   455→            clearEndpointHalt(connection, endpointOut);
+   456→            clearEndpointHalt(connection, endpointIn);
+   457→            if (endpointInterrupt != null) {
+   458→                clearEndpointHalt(connection, endpointInterrupt);
+   459→            }
+   460→
+   461→            // Step 5: delay(200) — AlphaBooth exact
+   462→            Thread.sleep(200);
+   463→
+   464→            // Step 6: drainStaleBulkIn
+   465→            drainStaleBulkIn(connection, endpointIn);
+   466→
+   467→            // Step 7: OpenSession with recovery — AlphaBooth openSessionWithRecovery
+   468→            String model;
+   469→            try {
+   470→                model = openSessionWithRecovery(connection, ptpInterface, endpointOut, endpointIn, device);
+   471→            } catch (Exception e) {
+   472→                diag("Gagal USB PTP: " + e.getMessage());
+   473→                lastPtpResponseName = e.getMessage();
+   474→                closeCameraInternal();
+   475→                call.reject(
+   476→                    e.getMessage() + "\n\nDevice: " + describeDevice(device) +
+   477→                    "\nPlugin: " + PLUGIN_VERSION +
+   478→                    "\nDiagnostic log:\n" + getDiagLog());
+   479→                return;
+   480→            }
+   481→
+   482→            sessionOpen = true;
+   483→
+   484→            // Step 8: Sony SDIO handshake — AlphaBooth initSonySdioHandshake
+   485→            isSonySdioActive = false;
+   486→            liveviewProbeEnabled = true;
+   487→            String exposureMessage;
+   488→            if (device.getVendorId() == SONY_VENDOR_ID) {
+   489→                isSonySdioActive = initSonySdioHandshake();
+   490→                exposureMessage = isSonySdioActive
+   491→                        ? "Menyiapkan aliran Live View..."
+   492→                        : "Mode PTP standar aktif. Pastikan USB Connection = 'PC Remote' & USB LUN = 'Single' di Sony A7.";
+   493→            } else {
+   494→                exposureMessage = "Kamera PTP non-Sony terhubung (Live View SDIO hanya untuk Sony Alpha).";
+   495→            }
+   496→
+   497→            // Step 9: event drain loop (Sony SDIO active)
+   498→            if (isSonySdioActive) {
+   499→                startEventDrainLoop();
+   500→            }
+   501→            diag("=== openCamera SUCCESS === model=" + model + " sdio=" + isSonySdioActive);
+   502→
+   503→            JSObject ret = new JSObject();
+   504→            ret.put("ok", true);
+   505→            ret.put("device", describeDevice(device));
+   506→            ret.put("model", model);
+   507→            ret.put("vendor_id", device.getVendorId());
+   508→            ret.put("product_id", device.getProductId());
+   509→            ret.put("sony_sdio_active", isSonySdioActive);
+   510→            ret.put("exposure_message", exposureMessage);
+   511→            JSObject info = ptpGetDeviceInfoJS();
+   512→            if (info != null) ret.put("device_info", info);
+   513→            call.resolve(ret);
+   514→        } catch (Exception e) {
+   515→            Log.e(TAG, "openCamera failed", e);
+   516→            closeCameraInternal();
+   517→            call.reject("openCamera failed: " + e.getMessage());
+   518→        }
+   519→    }
+   520→
+   521→    // ═════════════════════════════════════════════════════════════════
+   522→    // AlphaBooth helper methods — exact ports
+   523→    // ═════════════════════════════════════════════════════════════════
+   524→
+   525→    /** AlphaBooth: clearEndpointHalt — controlTransfer(0x02, CLEAR_FEATURE, 0, epAddr, null, 0, 500). */
+   526→    private void clearEndpointHalt(UsbDeviceConnection conn, UsbEndpoint endpoint) {
+   527→        if (conn == null || endpoint == null) return;
+   528→        try {
+   529→            conn.controlTransfer(0x02, 0x01, 0x0000, endpoint.getAddress(), null, 0, 500);
+   530→        } catch (Exception ignored) {}
+   531→    }
+   532→
+   533→    /** AlphaBooth: sendPtpDeviceReset — controlTransfer(0x21, 0x66, 0, ifaceId, null, 0, 1000). */
+   534→    private void sendPtpDeviceReset(UsbDeviceConnection conn, UsbInterface iface) {
+   535→        try {
+   536→            conn.controlTransfer(0x21, 0x66, 0x0000, iface.getId(), null, 0, 1000);
+   537→        } catch (Exception ignored) {}
+   538→    }
+   539→
+   540→    /** AlphaBooth: drainStaleBulkIn — up to 4 reads of max(maxPacketSize,512) with 120ms timeout. */
+   541→    private void drainStaleBulkIn(UsbDeviceConnection conn, UsbEndpoint epIn) {
+   542→        if (conn == null || epIn == null) return;
+   543→        try {
+   544→            byte[] buf = new byte[Math.max(epIn.getMaxPacketSize(), 512)];
+   545→            for (int i = 0; i < 4; i++) {
+   546→                int n = conn.bulkTransfer(epIn, buf, buf.length, 120);
+   547→                if (n <= 0) return;
+   548→                diag("drainStaleBulkIn: drained " + n + "B");
+   549→            }
+   550→        } catch (Exception ignored) {}
+   551→    }
+   552→
+   553→    /** AlphaBooth: extractEmbeddedJpeg — exact logic. */
+   554→    private byte[] extractEmbeddedJpeg(byte[] p12) {
+   555→        if (p12.length >= 16) {
+   556→            int soi = -1;
+   557→            if (p12.length >= 8) {
+   558→                ByteBuffer hdr = ByteBuffer.wrap(p12, 0, 8).order(ByteOrder.LITTLE_ENDIAN);
+   559→                int jpegOffset = hdr.getInt();
+   560→                int jpegLength = hdr.getInt();
+   561→                if (jpegOffset >= 8 && jpegOffset < p12.length - 2
+   562→                        && jpegLength >= 16 && jpegLength <= p12.length - jpegOffset) {
+   563→                    if ((p12[jpegOffset] & 255) == 255 && (p12[jpegOffset + 1] & 255) == 216) {
+   564→                        return Arrays.copyOfRange(p12, jpegOffset, jpegOffset + jpegLength);
+   565→                    }
+   566→                }
+   567→            }
+   568→            // Fallback: scan for SOI from the start
+   569→            for (int i = 0; i < p12.length - 1; i++) {
+   570→                if ((p12[i] & 255) == 255 && (p12[i + 1] & 255) == 216) { soi = i; break; }
+   571→            }
+   572→            if (soi >= 0) {
+   573→                int eoi = p12.length - 2;
+   574→                if (soi + 2 <= eoi) {
+   575→                    int guard = 0;
+   576→                    while ((eoi != soi + 2) && ((p12[eoi] & 255) != 255 || (p12[eoi + 1] & 255) != 217)) {
+   577→                        eoi--;
+   578→                        if (++guard > p12.length) break;
+   579→                    }
+   580→                    return Arrays.copyOfRange(p12, soi, eoi + 2);
+   581→                }
+   582→            }
+   583→            return null;
+   584→        }
+   585→        return null;
+   586→    }
+   587→
+   588→    private void skipPtpString(ByteBuffer bb) {
+   589→        bb.position(bb.position() + (bb.get() & 255) * 2);
+   590→    }
+   591→
+   592→    private void skipPtpUInt16Array(ByteBuffer bb) {
+   593→        // PTP dataset: array count is UINT32, elements are UINT16 (AlphaBooth: bb.getInt() * 2)
+   594→        bb.position(bb.position() + bb.getInt() * 2);
+   595→    }
+   596→
+   597→    /** AlphaBooth: readPtpString — exact. */
+   598→    private String readPtpString(ByteBuffer bb) {
+   599→        int count = bb.get() & 255;
+   600→        if (count > 1) {
+   601→            StringBuilder sb = new StringBuilder();
+   602→            for (int i = 0; i < count; i++) {
+   603→                char c = (char) bb.getShort();
+   604→                if (c != 0) sb.append(c);
+   605→            }
+   606→            return sb.toString().trim();
+   607→        }
+   608→        return "";
+   609→    }
+   610→
+   611→    /** AlphaBooth: parseModelFromDeviceInfo — exact. */
+   612→    private String parseModelFromDeviceInfo(byte[] data) {
+   613→        if (data.length < 20) return null;
+   614→        try {
+   615→            ByteBuffer bb = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
+   616→            bb.position(8);                        // skip StandardVersion+VendorExtID+VendorExtVersion
+   617→            skipPtpString(bb);                     // VendorExtensionDesc
+   618→            bb.getShort();                         // FunctionalMode
+   619→            skipPtpUInt16Array(bb);                 // OperationsSupported
+   620→            skipPtpUInt16Array(bb);                 // EventsSupported
+   621→            skipPtpUInt16Array(bb);                 // DevicePropSupported
+   622→            skipPtpUInt16Array(bb);                 // CaptureFormats
+   623→            skipPtpUInt16Array(bb);                 // OutputFormats
+   624→            skipPtpString(bb);                      // Manufacturer
+   625→            String model = readPtpString(bb);      // Model
+   626→            return (model == null || model.isBlank()) ? null : model;
+   627→        } catch (Exception e) {
+   628→            return null;
+   629→        }
+   630→    }
+   631→
+   632→    // ═════════════════════════════════════════════════════════════════
+   633→    // PTP I/O layer — AlphaBooth exact
+   634→    // ═════════════════════════════════════════════════════════════════
+   635→
+   636→    /** Result holder — AlphaBooth PtpResult. */
+   637→    private static class PtpResult {
+   638→        int responseCode;
+   639→        byte[] data;
+   640→        PtpResult(int code, byte[] data) { this.responseCode = code; this.data = data; }
+   641→    }
+   642→
+   643→    /**
+   644→     * AlphaBooth sendCommandAndReceive — exact.
+   645→     * Sends COMMAND container, then reads containers until RESPONSE,
+   646→     * accumulating DATA-phase bodies. Up to 8 container round-trips.
+   647→     * explicitTxId: null = auto (transactionId++, post-increment); else fixed.
+   648→     */
+   649→    private PtpResult sendCommandAndReceive(int opCode, int[] params, int timeoutMs, Integer explicitTxId)
+   650→            throws IllegalStateException {
+   651→        if (connection == null) throw new IllegalStateException("USB tidak terhubung");
+   652→        if (endpointOut == null) throw new IllegalStateException("Endpoint OUT null");
+   653→        if (endpointIn == null) throw new IllegalStateException("Endpoint IN null");
+   654→
+   655→        int tid;
+   656→        if (explicitTxId != null) {
+   657→            tid = explicitTxId.intValue();
+   658→        } else {
+   659→            tid = transactionId;
+   660→            transactionId = tid + 1;
+   661→        }
+   662→
+   663→        int cmdLen = (params == null ? 0 : params.length * 4) + 12;
+   664→        ByteBuffer cmd = ByteBuffer.allocate(cmdLen).order(ByteOrder.LITTLE_ENDIAN);
+   665→        cmd.putInt(cmdLen);
+   666→        cmd.putShort((short) TYPE_COMMAND);
+   667→        cmd.putShort((short) opCode);
+   668→        cmd.putInt(tid);
+   669→        if (params != null) for (int p : params) cmd.putInt(p);
+   670→        byte[] cmdPayload = cmd.array();
+   671→
+   672→        int written = connection.bulkTransfer(endpointOut, cmdPayload, cmdPayload.length, timeoutMs);
+   673→        if (written != cmdPayload.length) {
+   674→            throw new IllegalStateException("Gagal mengirim perintah PTP 0x"
+   675→                + Integer.toHexString(opCode).toUpperCase(Locale.ROOT)
+   676→                + " (bulkTransfer=" + written + "/" + cmdPayload.length + ")");
+   677→        }
+   678→
+   679→        ByteArrayOutputStream accum = new ByteArrayOutputStream();
+   680→        PtpResult last = null;
+   681→        for (int round = 0; round < 8; round++) {
+   682→            Object[] container = readResponseContainer(connection, endpointIn, timeoutMs);
+   683→            PtpResult result = (PtpResult) container[0];
+   684→            boolean isData = (Boolean) container[1];
+   685→            if (!isData) {
+   686→                byte[] acc = accum.toByteArray();
+   687→                lastPtpResponseCode = result.responseCode;
+   688→                lastPtpResponseName = ptpResponseCodeName(result.responseCode);
+   689→                return new PtpResult(result.responseCode, acc);
+   690→            }
+   691→            if (result.data != null && result.data.length > 0) {
+   692→                accum.write(result.data, 0, result.data.length);
+   693→            }
+   694→            last = result;
+   695→        }
+   696→        throw new IllegalStateException("Melebihi batas kontainer PTP untuk 0x"
+   697→            + Integer.toHexString(opCode).toUpperCase(Locale.ROOT));
+   698→    }
+   699→
+   700→    /** 3-arg convenience (auto TID). */
+   701→    private PtpResult sendCommandAndReceive(int opCode, int[] params, int timeoutMs)
+   702→            throws IllegalStateException {
+   703→        return sendCommandAndReceive(opCode, params, timeoutMs, null);
+   704→    }
+   705→
+   706→    /**
+   707→     * AlphaBooth readResponseContainer — exact.
+   708→     * Returns [PtpResult(code, dataBody), isData] as Object[].
+   709→     */
+   710→    private Object[] readResponseContainer(UsbDeviceConnection conn, UsbEndpoint epIn, int timeoutMs) {
+   711→        int packetSize = Math.max(epIn.getMaxPacketSize(), 512);
+   712→        byte[] firstBuf = new byte[Math.max(packetSize, 16384)];
+   713→
+   714→        // ZLP retry — up to 5 reads when read == 0
+   715→        int n = 0;
+   716→        for (int zlp = 0; zlp < 5; zlp++) {
+   717→            n = conn.bulkTransfer(epIn, firstBuf, firstBuf.length, timeoutMs);
+   718→            if (n != 0) break;
+   719→        }
+   720→        if (n < 12) {
+   721→            throw new IllegalStateException("Respons PTP tidak lengkap (" + n + " byte).");
+   722→        }
+   723→
+   724→        ByteBuffer header = ByteBuffer.wrap(firstBuf, 0, 12).order(ByteOrder.LITTLE_ENDIAN);
+   725→        long totalLen = header.getInt() & 0xFFFFFFFFL;
+   726→        int type = header.getShort() & 0xFFFF;
+   727→        int code = header.getShort() & 0xFFFF;
+   728→        header.getInt(); // transaction id
+   729→
+   730→        boolean unknownLength = (totalLen == 0xFFFFFFFFL);
+   731→        int expectedDataLen = 16384;
+   732→        if (!unknownLength) {
+   733→            if (totalLen > 12 && totalLen < 0x1000001L) {
+   734→                expectedDataLen = (int) (totalLen - 12);
+   735→            }
+   736→        }
+   737→
+   738→        ByteArrayOutputStream baos = new ByteArrayOutputStream(expectedDataLen);
+   739→        int firstDataLen = Math.max(n - 12, 0);
+   740→        if (firstDataLen > 0) {
+   741→            int copyLen = unknownLength
+   742→                    ? firstDataLen
+   743→                    : (int) Math.min(firstDataLen, Math.max(totalLen - 12, 0));
+   744→            if (copyLen > 0) baos.write(firstBuf, 12, copyLen);
+   745→        }
+   746→
+   747→        byte[] chunk = new byte[32768];
+   748→        if (!unknownLength) {
+   749→            // Known length: read remaining bytes until done
+   750→            long remaining = totalLen - n;
+   751→            int zlpGuard = 0;
+   752→            while (remaining > 0) {
+   753→                int r = conn.bulkTransfer(epIn, chunk, (int) Math.min(chunk.length, remaining), timeoutMs);
+   754→                if (r < 0) break;
+   755→                if (r == 0) {
+   756→                    if (++zlpGuard > 5) break;
+   757→                    continue;
+   758→                }
+   759→                zlpGuard = 0;
+   760→                baos.write(chunk, 0, r);
+   761→                remaining -= r;
+   762→                if (baos.size() > 25165824) break; // 24MB cap
+   763→            }
+   764→        } else {
+   765→            // Unknown length: continue while previous read was a full packet
+   766→            int last = n;
+   767→            while (last == firstBuf.length || last % packetSize == 0) {
+   768→                int r = conn.bulkTransfer(epIn, chunk, chunk.length, timeoutMs);
+   769→                if (r <= 0) break;
+   770→                baos.write(chunk, 0, r);
+   771→                last = r;
+   772→                if (baos.size() > 25165824) break; // 24MB cap
+   773→            }
+   774→        }
+   775→
+   776→        boolean isData = (type == TYPE_DATA);
+   777→        return new Object[]{ new PtpResult(code, baos.toByteArray()), isData };
+   778→    }
+   779→
+   780→    /**
+   781→     * AlphaBooth sendCommandWithData — exact (command + data OUT phase + response).
+   782→     * Used by sendControlCommand (Sony property writes).
+   783→     */
+   784→    private PtpResult sendCommandWithData(int opCode, int[] params, byte[] dataPayload)
+   785→            throws IllegalStateException {
+   786→        if (connection == null) throw new IllegalStateException("USB tidak terhubung");
+   787→        if (endpointOut == null) throw new IllegalStateException("Endpoint OUT null");
+   788→        if (endpointIn == null) throw new IllegalStateException("Endpoint IN null");
+   789→
+   790→        int tid = transactionId;
+   791→        transactionId = tid + 1;
+   792→
+   793→        // COMMAND container
+   794→        int cmdLen = (params == null ? 0 : params.length * 4) + 12;
+   795→        ByteBuffer cmd = ByteBuffer.allocate(cmdLen).order(ByteOrder.LITTLE_ENDIAN);
+   796→        cmd.putInt(cmdLen);
+   797→        cmd.putShort((short) TYPE_COMMAND);
+   798→        cmd.putShort((short) opCode);
+   799→        cmd.putInt(tid);
+   800→        if (params != null) for (int p : params) cmd.putInt(p);
+   801→        byte[] cmdPayload = cmd.array();
+   802→        int written1 = connection.bulkTransfer(endpointOut, cmdPayload, cmdPayload.length, 2500);
+   803→        if (written1 != cmdPayload.length) {
+   804→            throw new IllegalStateException("Gagal mengirim perintah 0x"
+   805→                + Integer.toHexString(opCode).toUpperCase(Locale.ROOT)
+   806→                + " (sent=" + written1 + "/" + cmdLen + ")");
+   807→        }
+   808→
+   809→        // DATA container
+   810→        int dataLen = dataPayload.length + 12;
+   811→        ByteBuffer data = ByteBuffer.allocate(dataLen).order(ByteOrder.LITTLE_ENDIAN);
+   812→        data.putInt(dataLen);
+   813→        data.putShort((short) TYPE_DATA);
+   814→        data.putShort((short) opCode);
+   815→        data.putInt(tid);
+   816→        data.put(dataPayload);
+   817→        byte[] dataContainer = data.array();
+   818→        int written2 = connection.bulkTransfer(endpointOut, dataContainer, dataContainer.length, 2500);
+   819→        if (written2 != dataContainer.length) {
+   820→            throw new IllegalStateException("Gagal mengirim payload 0x"
+   821→                + Integer.toHexString(opCode).toUpperCase(Locale.ROOT)
+   822→                + " (sent=" + written2 + "/" + dataLen + ")");
+   823→        }
+   824→
+   825→        // Response (single readResponseContainer — AlphaBooth exact)
+   826→        Object[] container = readResponseContainer(connection, endpointIn, 2500);
+   827→        PtpResult result = (PtpResult) container[0];
+   828→        lastPtpResponseCode = result.responseCode;
+   829→        lastPtpResponseName = ptpResponseCodeName(result.responseCode);
+   830→        return result;
+   831→    }
+   832→
+   833→    /** AlphaBooth sendControlCommand — OP_SONY_CONTROL_DEVICE with 2-byte LE value. */
+   834→    private void sendControlCommand(int propCode, int value) throws IllegalStateException {
+   835→        byte[] payload = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN)
+   836→                .putShort((short) value).array();
+   837→        sendCommandWithData(OP_SONY_CONTROL_DEVICE, new int[]{ propCode }, payload);
+   838→    }
+   839→
+   840→    // ═════════════════════════════════════════════════════════════════
+   841→    // Session — AlphaBooth openSessionWithRecovery, exact
+   842→    // ═════════════════════════════════════════════════════════════════
+   843→
+   844→    /**
+   845→     * AlphaBooth openSessionWithRecovery — exact flow:
+   846→     *
+   847→     * 1. Pre-session GetDeviceInfo probe (2500ms, auto TID) → parseModelFromDeviceInfo
+   848→     *    On failure: "Info pra-sesi dilewati (...), lanjut OpenSession..." +
+   849→     *    clearHalt(epOut) + clearHalt(epIn) + drainStaleBulkIn(epIn)
+   850→     * 2. Up to 3 OpenSession attempts:
+   851→     *    - attempt 2 preamble: "Percobaan #2: Clear HALT endpoint & tunggu 300ms..."
+   852→     *      clearHalt × 2 + drain + delay(300)
+   853→     *    - attempt 3 preamble: "Percobaan #3: PTP DeviceReset (0x21/0x66) & ulangi..."
+   854→     *      sendPtpDeviceReset
+   855→     *    - OpenSession(0x1002, {1}, 3000/2500, TID=0)
+   856→     *    - 0x2001 OK → transactionId=1, return model ?: productName ?: "Sony Alpha (USB)"
+   857→     *    - 0x201E → "Sesi sebelumnya masih terbuka (0x201E)..." → CloseSession
+   858→     *      ({}, 1500, TID=1) → retry within same attempt with 2500ms
+   859→     *    - other → "Kamera menolak OpenSession (kode 0x...)" → attempt++
+   860→     *    - exception → "OpenSession #N gagal: ..." → attempt++
+   861→     * 3. After 3 attempts: "Gagal mengirim perintah PTP 0x1002 setelah 3 percobaan (...)"
+   862→     */
+   863→    private String openSessionWithRecovery(UsbDeviceConnection conn, UsbInterface iface,
+   864→                                           UsbEndpoint epOut, UsbEndpoint epIn, UsbDevice device)
+   865→            throws Exception {
+   866→
+   867→        // 1. Pre-session probe
+   868→        String model = null;
+   869→        try {
+   870→            PtpResult info = sendCommandAndReceive(OP_GET_DEVICE_INFO, new int[0], 2500);
+   871→            if (info.responseCode == RESP_OK && info.data != null) {
+   872→                model = parseModelFromDeviceInfo(info.data);
+   873→            }
+   874→        } catch (Exception t) {
+   875→            diag("Info pra-sesi dilewati (" + t.getMessage() + "), lanjut OpenSession...");
+   876→            clearEndpointHalt(conn, epOut);
+   877→            clearEndpointHalt(conn, epIn);
+   878→            drainStaleBulkIn(conn, epIn);
+   879→        }
+   880→
+   881→        int attempt = 1;
+   882→        Exception lastError = null;
+   883→
+   884→        while (true) {
+   885→            if (attempt >= 4) {
+   886→                throw new IllegalStateException("Gagal mengirim perintah PTP 0x1002 setelah 3 percobaan ("
+   887→                        + (lastError != null ? lastError.getMessage() : "unknown")
+   888→                        + "). Pastikan mode USB Sony A7 = 'PC Remote', gunakan kabel data USB-C OTG "
+   889→                        + "(bukan kabel cas), dan tutup aplikasi galeri/kamera lain di ponsel.");
+   890→            }
+   891→
+   892→            if (attempt == 2) {
+   893→                diag("Percobaan #2: Clear HALT endpoint & tunggu 300ms...");
+   894→                clearEndpointHalt(conn, epOut);
+   895→                clearEndpointHalt(conn, epIn);
+   896→                drainStaleBulkIn(conn, epIn);
+   897→                Thread.sleep(300);
+   898→            } else if (attempt == 3) {
+   899→                diag("Percobaan #3: PTP DeviceReset (0x21/0x66) & ulangi...");
+   900→                sendPtpDeviceReset(conn, iface);
+   901→            }
+   902→
+   903→            try {
+   904→                // OpenSession — TID always 0, param {1}, 3000ms on first attempt
+   905→                PtpResult r = sendCommandAndReceive(OP_OPEN_SESSION, new int[]{ 1 }, 3000, Integer.valueOf(0));
+   906→                diag("PTP OpenSession (#" + attempt + "): 0x"
+   907→                        + Integer.toHexString(r.responseCode).toUpperCase(Locale.ROOT));
+   908→
+   909→                if (r.responseCode == RESP_OK) {
+   910→                    transactionId = 1;
+   911→                    if (model == null || model.isBlank()) {
+   912→                        String pname = device.getProductName();
+   913→                        model = (pname != null) ? pname : "Sony Alpha (USB)";
+   914→                    }
+   915→                    return model;
+   916→                }
+   917→
+   918→                if (r.responseCode == RESP_SESSION_ALREADY_OPEN) {
+   919→                    diag("Sesi sebelumnya masih terbuka (0x201E). Mencoba tutup & buka ulang...");
+   920→                    try {
+   921→                        sendCommandAndReceive(OP_CLOSE_SESSION, new int[0], 1500, Integer.valueOf(1));
+   922→                    } catch (Exception ignored) {}
+   923→                    transactionId = 1;
+   924→                    // Immediate re-open with 2500ms (AlphaBooth exact)
+   925→                    try {
+   926→                        PtpResult r2 = sendCommandAndReceive(OP_OPEN_SESSION, new int[]{ 1 }, 2500, Integer.valueOf(0));
+   927→                        diag("PTP OpenSession (retry): 0x"
+   928→                                + Integer.toHexString(r2.responseCode).toUpperCase(Locale.ROOT));
+   929→                        if (r2.responseCode == RESP_OK) {
+   930→                            transactionId = 1;
+   931→                            if (model == null || model.isBlank()) {
+   932→                                String pname = device.getProductName();
+   933→                                model = (pname != null) ? pname : "Sony Alpha (USB)";
+   934→                            }
+   935→                            return model;
+   936→                        }
+   937→                        lastError = new IllegalStateException(
+   938→                                "Kamera menolak OpenSession (kode 0x"
+   939→                                + Integer.toHexString(r2.responseCode).toUpperCase(Locale.ROOT) + ").");
+   940→                    } catch (Exception e2) {
+   941→                        lastError = e2;
+   942→                    }
+   943→                    attempt++;
+   944→                    continue;
+   945→                }
+   946→
+   947→                lastError = new IllegalStateException(
+   948→                        "Kamera menolak OpenSession (kode 0x"
+   949→                        + Integer.toHexString(r.responseCode).toUpperCase(Locale.ROOT) + ").");
+   950→                diag(lastError.getMessage());
+   951→                attempt++;
+   952→                continue;
+   953→
+   954→            } catch (Exception e) {
+   955→                diag("OpenSession #" + attempt + " gagal: " + e.getMessage());
+   956→                lastError = e;
+   957→                attempt++;
+   958→            }
+   959→        }
+   960→    }
+   961→
+   962→    // ═════════════════════════════════════════════════════════════════
+   963→    // Sony SDIO handshake — AlphaBooth exact
+   964→    // ═════════════════════════════════════════════════════════════════
+   965→
+   966→    /**
+   967→     * AlphaBooth initSonySdioHandshake — exact:
+   968→     *
+   969→     *   SDIO_CONNECT(0x9201, {1,0,0}, 2500)          → log "SDIO phase 1: 0x{code}"
+   970→     *   delay(60)
+   971→     *   SDIO_CONNECT(0x9201, {2,0,0}, 2500)          → log "SDIO phase 2: 0x{code}"
+   972→     *   delay(60)
+   973→     *   for v in [200, 300]:
+   974→     *       GetExtDeviceInfo(0x9202, {v}, 2500)
+   975→     *       OK → sdioVersion = v; log "SDIO GetExtDeviceInfo(0x{hex}): OK ({len}B)"; break
+   976→     *   none OK → log "SDIO GetExtDeviceInfo tidak OK, lanjut phase 3..."
+   977→     *   SDIO_CONNECT(0x9201, {3,0,0}, 2500)          → log "SDIO phase 3: 0x{code}"
+   978→     *   delay(150)
+   979→     *   GetAllExtDeviceInfo(0x9209, {}, 3000)        → log "SDIO GetAllExtDeviceInfo: 0x{code} ({len}B)"
+   980→     *       on exception → "GetAllExtDeviceInfo opsional dilewati: {msg}"
+   981→     *   final: extResult.code ∈ {0x2001, 0x201E}?
+   982→     *       yes → "Sony PC Remote (SDIO v{v/100}) siap untuk Live View." → TRUE
+   983→     *       no  → "SDIO ditolak (pastikan dial/menu Sony A7 di mode pemotretan & USB = PC Remote)." → FALSE
+   984→     */
+   985→    private boolean initSonySdioHandshake() {
+   986→        int extResultCode = -1;
+   987→        try {
+   988→            // Phase 1
+   989→            PtpResult r1 = sendCommandAndReceive(OP_SONY_SDIO_CONNECT, new int[]{ 1, 0, 0 }, 2500);
+   990→            diag("SDIO phase 1: 0x" + Integer.toHexString(r1.responseCode).toUpperCase(Locale.ROOT));
+   991→            Thread.sleep(60);
+   992→
+   993→            // Phase 2
+   994→            PtpResult r2 = sendCommandAndReceive(OP_SONY_SDIO_CONNECT, new int[]{ 2, 0, 0 }, 2500);
+   995→            diag("SDIO phase 2: 0x" + Integer.toHexString(r2.responseCode).toUpperCase(Locale.ROOT));
+   996→            Thread.sleep(60);
+   997→
+   998→            // GetExtDeviceInfo — AlphaBooth: fixed candidate list [200, 300]
+   999→            boolean extOk = false;
+  1000→            int[] candidates = { 200, 300 };
+  1001→            for (int v : candidates) {
+  1002→                try {
+  1003→                    PtpResult gedi = sendCommandAndReceive(
+  1004→                            OP_SONY_GET_EXT_DEVICE_INFO, new int[]{ v }, 2500);
+  1005→                    if (gedi.responseCode == RESP_OK) {
+  1006→                        sdioVersion = v;
+  1007→                        extOk = true;
+  1008→                        extResultCode = gedi.responseCode;
+  1009→                        diag("SDIO GetExtDeviceInfo(0x" + Integer.toHexString(v).toUpperCase(Locale.ROOT)
+  1010→                                + "): OK (" + (gedi.data != null ? gedi.data.length : 0) + "B)");
+  1011→                        break;
+  1012→                    }
+  1013→                } catch (Exception ignored) {}
+  1014→            }
+  1015→            if (!extOk) {
+  1016→                diag("SDIO GetExtDeviceInfo tidak OK, lanjut phase 3...");
+  1017→            }
+  1018→
+  1019→            // Phase 3
+  1020→            PtpResult r3 = sendCommandAndReceive(OP_SONY_SDIO_CONNECT, new int[]{ 3, 0, 0 }, 2500);
+  1021→            diag("SDIO phase 3: 0x" + Integer.toHexString(r3.responseCode).toUpperCase(Locale.ROOT));
+  1022→            Thread.sleep(150);
+  1023→
+  1024→            // GetAllExtDeviceInfo — optional, EMPTY params, 3000ms
+  1025→            try {
+  1026→                PtpResult gaedi = sendCommandAndReceive(OP_SONY_GET_ALL_EXT_DEVICE_INFO, new int[0], 3000);
+  1027→                diag("SDIO GetAllExtDeviceInfo: 0x"
+  1028→                        + Integer.toHexString(gaedi.responseCode).toUpperCase(Locale.ROOT)
+  1029→                        + " (" + (gaedi.data != null ? gaedi.data.length : 0) + "B)");
+  1030→            } catch (Exception t) {
+  1031→                diag("GetAllExtDeviceInfo opsional dilewati: " + t.getMessage());
+  1032→            }
+  1033→
+  1034→            // Final determination — GetExtDeviceInfo code ∈ {OK, SessionAlreadyOpen}
+  1035→            if (extOk || extResultCode == RESP_OK || extResultCode == RESP_SESSION_ALREADY_OPEN) {
+  1036→                diag("Sony PC Remote (SDIO v" + (sdioVersion / 100) + ") siap untuk Live View.");
+  1037→                return true;
+  1038→            }
+  1039→            diag("SDIO ditolak (pastikan dial/menu Sony A7 di mode pemotretan & USB = PC Remote).");
+  1040→            return false;
+  1041→        } catch (Exception e) {
+  1042→            diag("Handshake SDIO gagal: " + e.getMessage());
+  1043→            return false;
+  1044→        }
+  1045→    }
+  1046→
+  1047→    // ═════════════════════════════════════════════════════════════════
+  1048→    // Event drain loop — AlphaBooth exact (250ms interrupt reads + 60ms sleep)
+  1049→    // ═════════════════════════════════════════════════════════════════
+  1050→
+  1051→    private void startEventDrainLoop() {
+  1052→        if (eventDrainThread != null && eventDrainThread.isAlive()) return;
+  1053→        final UsbDeviceConnection conn = connection;
+  1054→        final UsbEndpoint intEp = endpointInterrupt;
+  1055→        if (conn == null || intEp == null) return;
+  1056→        final boolean[] alive = { true };
+  1057→
+  1058→        eventDrainThread = new Thread(() -> {
+  1059→            byte[] buf = new byte[Math.max(intEp.getMaxPacketSize(), 64)];
+  1060→            while (alive[0] && connection == conn && sessionOpen) {
+  1061→                try {
+  1062→                    int read = conn.bulkTransfer(intEp, buf, buf.length, 250);
+  1063→                    if (read >= 8) {
+  1064→                        ByteBuffer hdr = ByteBuffer.wrap(buf, 0, Math.min(read, 12))
+  1065→                                .order(ByteOrder.LITTLE_ENDIAN);
+  1066→                        int len = hdr.getInt();
+  1067→                        int type = hdr.getShort() & 0xFFFF;
+  1068→                        int code = hdr.getShort() & 0xFFFF;
+  1069→                        if (type == TYPE_EVENT && len >= 12
+  1070→                                && (code == EVENT_SONY_OBJECT_ADDED || code == EVENT_OBJECT_ADDED)) {
+  1071→                            objectAddedFlag = true;
+  1072→                            if (!isCapturingPhoto) {
+  1073→                                diag("Physical shutter event (code 0x" + Integer.toHexString(code) + ")");
+  1074→                                notifyPhysicalShutter();
+  1075→                            }
+  1076→                        }
+  1077→                    }
+  1078→                    Thread.sleep(60);
+  1079→                } catch (Exception e) {
+  1080→                    // connection closed or interrupted
+  1081→                }
+  1082→            }
+  1083→        }, "ptp-event-drain");
+  1084→        eventDrainThread.setDaemon(true);
+  1085→        eventDrainThread.start();
+  1086→        diag("Event drain loop started");
+  1087→    }
+  1088→
+  1089→    /** Notify JS about a physical shutter press (AlphaBooth: physicalShutterEvents). */
+  1090→    private void notifyPhysicalShutter() {
+  1091→        try {
+  1092→            JSObject data = new JSObject();
+  1093→            data.put("event", "physicalShutter");
+  1094→            notifyListeners("physicalShutter", data);
+  1095→        } catch (Exception ignored) {}
+  1096→    }
+  1097→
+  1098→    // ═════════════════════════════════════════════════════════════════
+  1099→    // Plugin methods: capture / live view / close
+  1100→    // ═════════════════════════════════════════════════════════════════
+  1101→
+  1102→    @PluginMethod
+  1103→    public void getDeviceInfo(PluginCall call) {
+  1104→        if (!sessionOpen || connection == null) {
+  1105→            call.reject("PTP session not open — call openCamera first");
+  1106→            return;
+  1107→        }
+  1108→        JSObject info = ptpGetDeviceInfoJS();
+  1109→        if (info == null) {
+  1110→            call.reject("GetDeviceInfo failed");
+  1111→            return;
+  1112→        }
+  1113→        call.resolve(info);
+  1114→    }
+  1115→
+  1116→    /**
+  1117→     * capturePhoto() — AlphaBooth capturePhotoBytes, exact.
+  1118→     *
+  1119→     * Sony + SDIO active → virtual S1/S2 shutter sequence + pollSonyCapturedObject.
+  1120→     * Otherwise → standard PTP InitiateCapture.
+  1121→     */
+  1122→    @PluginMethod
+  1123→    public void capturePhoto(PluginCall call) {
+  1124→        if (!sessionOpen || connection == null) {
+  1125→            call.reject("PTP session not open — call openCamera first");
+  1126→            return;
+  1127→        }
+  1128→        try {
+  1129→            isCapturingPhoto = true;
+  1130→            objectAddedFlag = false;
+  1131→            byte[] jpegBytes = null;
+  1132→            try {
+  1133→                int vendorId = (currentDevice != null) ? currentDevice.getVendorId() : 0;
+  1134→                if (vendorId == SONY_VENDOR_ID && isSonySdioActive) {
+  1135→                    jpegBytes = captureSonyViaShutter();
+  1136→                    if (jpegBytes == null) {
+  1137→                        // AlphaBooth fallback: standard InitiateCapture
+  1138→                        diag("SDIO capture tidak menghasilkan foto — fallback InitiateCapture");
+  1139→                        jpegBytes = captureStandardPtp();
+  1140→                    }
+  1141→                } else {
+  1142→                    jpegBytes = captureStandardPtp();
+  1143→                }
+  1144→            } finally {
+  1145→                isCapturingPhoto = false;
+  1146→            }
+  1147→            if (jpegBytes == null || jpegBytes.length < 4) {
+  1148→                call.reject("Capture did not return photo data. " + getDiagLog());
+  1149→                return;
+  1150→            }
+  1151→            String base64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP);
+  1152→            JSObject ret = new JSObject();
+  1153→            ret.put("ok", true);
+  1154→            ret.put("base64", base64);
+  1155→            ret.put("mime_type", "image/jpeg");
+  1156→            ret.put("size", jpegBytes.length);
+  1157→            call.resolve(ret);
+  1158→        } catch (Exception e) {
+  1159→            Log.e(TAG, "capturePhoto failed", e);
+  1160→            call.reject("capturePhoto failed: " + e.getMessage());
+  1161→        }
+  1162→    }
+  1163→
+  1164→    /**
+  1165→     * AlphaBooth capturePhotoBytes S1/S2 virtual shutter — exact sequence:
+  1166→     *   S2(1) → S1(1) → 60ms → S1(2) → 350ms → S2(2) [FIRE] → 220ms
+  1167→     *   → S2(1) → 40ms → S1(1) → pollSonyCapturedObject(20000)
+  1168→     * S1 failures are non-fatal: "S1 dilewati (mode fokus manual?), lanjut S2..."
+  1169→     */
+  1170→    private byte[] captureSonyViaShutter() {
+  1171→        try {
+  1172→            diag("Sony S1/S2 shutter sequence start");
+  1173→            try { sendControlCommand(PROP_SONY_SHUTTER_S2, 1); } catch (Exception e) { diag("S2#1 gagal: " + e.getMessage()); }
+  1174→            try { sendControlCommand(PROP_SONY_SHUTTER_S1, 1); }
+  1175→            catch (Exception e) { diag("S1 dilewati (mode fokus manual?), lanjut S2..."); }
+  1176→            Thread.sleep(60);
+  1177→            try { sendControlCommand(PROP_SONY_SHUTTER_S1, 2); }
+  1178→            catch (Exception e) { diag("S1 dilewati (mode fokus manual?), lanjut S2..."); }
+  1179→            Thread.sleep(350);
+  1180→            try { sendControlCommand(PROP_SONY_SHUTTER_S2, 2); } catch (Exception e) { diag("S2#2 gagal: " + e.getMessage()); }  // ← SHUTTER FIRES
+  1181→            Thread.sleep(220);
+  1182→            try { sendControlCommand(PROP_SONY_SHUTTER_S2, 1); } catch (Exception e) { diag("S2#3 gagal: " + e.getMessage()); }
+  1183→            Thread.sleep(40);
+  1184→            try { sendControlCommand(PROP_SONY_SHUTTER_S1, 1); }
+  1185→            catch (Exception e) { diag("S1 dilewati (mode fokus manual?), lanjut S2..."); }
+  1186→            diag("Shutter sequence complete — polling for captured object");
+  1187→            return pollSonyCapturedObject(20000);
+  1188→        } catch (Exception e) {
+  1189→            diag("Sony shutter sequence error: " + e.getMessage());
+  1190→            return null;
+  1191→        }
+  1192→    }
+  1193→
+  1194→    /**
+  1195→     * AlphaBooth pollSonyCapturedObject — exact:
+  1196→     *   loop (20s deadline):
+  1197→     *     info = GetObjectInfo(0xFFFFC001, 1500)
+  1198→     *     if OK && data >= 12: size = u32 @ offset 8
+  1199→     *     if (size != 0 || objectAddedFlag):
+  1200→     *         obj = GetObject(0xFFFFC001, 15000)
+  1201→     *         if OK && len > 4096: return data (SOI? as-is : extractEmbeddedJpeg ?: data)
+  1202→     *     sleep(220)
+  1203→     *   timeout → error "Waktu tunggu habis saat mengambil foto dari Sony A7 (info={B}B, kode=0x{code})..."
+  1204→     */
+  1205→    private byte[] pollSonyCapturedObject(long timeoutTotalMs) {
+  1206→        long start = SystemClock.elapsedRealtime();
+  1207→        long infoBytes = 0;
+  1208→        int lastCode = -1;
+  1209→        int attempts = 0;
+  1210→
+  1211→        while (true) {
+  1212→            if (SystemClock.elapsedRealtime() - start >= timeoutTotalMs) {
+  1213→                diag("Waktu tunggu habis saat mengambil foto dari Sony A7 (info=" + infoBytes
+  1214→                        + "B, kode=0x" + Integer.toHexString(lastCode).toUpperCase(Locale.ROOT)
+  1215→                        + "). Pastikan di kamera: Menu → PC Remote Settings → Still Img. Save Dest. "
+  1216→                        + "= 'PC+Camera' atau 'PC Only', dan format = JPEG.");
+  1217→                return null;
+  1218→            }
+  1219→            attempts++;
+  1220→            try {
+  1221→                long size = 0;
+  1222→                PtpResult info = null;
+  1223→                try {
+  1224→                    info = sendCommandAndReceive(OP_GET_OBJECT_INFO,
+  1225→                            new int[]{ HANDLE_SONY_CAPTURED }, 1500);
+  1226→                } catch (Exception e) {
+  1227→                    info = null;
+  1228→                }
+  1229→                if (info != null) {
+  1230→                    lastCode = info.responseCode;
+  1231→                    if (info.responseCode == RESP_OK && info.data != null && info.data.length >= 12) {
+  1232→                        size = ByteBuffer.wrap(info.data, 8, 4)
+  1233→                                .order(ByteOrder.LITTLE_ENDIAN).getInt() & 0xFFFFFFFFL;
+  1234→                        infoBytes = size;
+  1235→                    }
+  1236→                }
+  1237→                if (size != 0 || objectAddedFlag) {
+  1238→                    PtpResult obj = null;
+  1239→                    try {
+  1240→                        obj = sendCommandAndReceive(OP_GET_OBJECT,
+  1241→                                new int[]{ HANDLE_SONY_CAPTURED }, 15000);
+  1242→                    } catch (Exception e) {
+  1243→                        obj = null;
+  1244→                    }
+  1245→                    if (obj != null) {
+  1246→                        lastCode = obj.responseCode;
+  1247→                        if (obj.responseCode == RESP_OK && obj.data != null && obj.data.length > 4096) {
+  1248→                            byte[] d = obj.data;
+  1249→                            boolean soi = (d[0] & 255) == 255 && (d[1] & 255) == 216;
+  1250→                            byte[] result = soi ? d : null;
+  1251→                            if (result == null) {
+  1252→                                byte[] embedded = extractEmbeddedJpeg(d);
+  1253→                                result = embedded != null ? embedded : d;
+  1254→                            }
+  1255→                            diag("Foto asli penuh diterima dari Sony A7 ("
+  1256→                                    + String.format(Locale.US, "%.2f", d.length / 1048576.0f) + " MB).");
+  1257→                            return result;
+  1258→                        }
+  1259→                    }
+  1260→                }
+  1261→            } catch (Exception e) {
+  1262→                diag("poll attempt " + attempts + " error: " + e.getMessage());
+  1263→            }
+  1264→            try { Thread.sleep(220); } catch (InterruptedException e) { return null; }
+  1265→        }
+  1266→    }
+  1267→
+  1268→    /** Standard PTP capture (non-Sony or SDIO inactive). */
+  1269→    private byte[] captureStandardPtp() {
+  1270→        try {
+  1271→            PtpResult r = sendCommandAndReceive(OP_INITIATE_CAPTURE, new int[]{ 0, 0 }, 4000);
+  1272→            if (r.responseCode != RESP_OK && r.responseCode != RESP_DEVICE_BUSY) {
+  1273→                diag("InitiateCapture: 0x" + Integer.toHexString(r.responseCode));
+  1274→                return null;
+  1275→            }
+  1276→            int objectHandle = waitForObjectAdded(8000);
+  1277→            if (objectHandle == 0) objectHandle = getLatestObjectHandle();
+  1278→            if (objectHandle == 0) return null;
+  1279→            byte[] jpegBytes = getObject(objectHandle);
+  1280→            return (jpegBytes != null && jpegBytes.length > 4) ? jpegBytes : null;
+  1281→        } catch (Exception e) {
+  1282→            diag("captureStandardPtp error: " + e.getMessage());
+  1283→            return null;
+  1284→        }
+  1285→    }
+  1286→
+  1287→    /**
+  1288→     * getLiveViewFrame() — AlphaBooth startLiveviewPolling per-frame logic, exact:
+  1289→     *   (probe) GetObjectInfo(0xFFFFC002, 1000) — if OperationNotSupported → probe off
+  1290→     *   GetObject(0xFFFFC002, 1800) → extractEmbeddedJpeg → base64
+  1291→     */
+  1292→    @PluginMethod
+  1293→    public void getLiveViewFrame(PluginCall call) {
+  1294→        if (!sessionOpen || connection == null) {
+  1295→            call.reject("PTP session not open — call openCamera first");
+  1296→            return;
+  1297→        }
+  1298→        try {
+  1299→            int vendorId = (currentDevice != null) ? currentDevice.getVendorId() : 0;
+  1300→            PtpResult r = null;
+  1301→
+  1302→            if (vendorId == SONY_VENDOR_ID) {
+  1303→                if (!isSonySdioActive) {
+  1304→                    JSObject ret = new JSObject();
+  1305→                    ret.put("ok", false);
+  1306→                    ret.put("supported", true);
+  1307→                    ret.put("enabled", false);
+  1308→                    ret.put("message", "Live view memerlukan Sony PC Remote (SDIO). Mode foto-only aktif — tekan tombol capture untuk foto full-res dari DSLR.");
+  1309→                    call.resolve(ret);
+  1310→                    return;
+  1311→                }
+  1312→                // AlphaBooth probe — detects live view availability
+  1313→                if (liveviewProbeEnabled) {
+  1314→                    try {
+  1315→                        PtpResult probe = sendCommandAndReceive(OP_GET_OBJECT_INFO,
+  1316→                                new int[]{ HANDLE_SONY_LIVEVIEW }, 1000);
+  1317→                        if (probe.responseCode == RESP_OPERATION_NOT_SUPPORTED) {
+  1318→                            liveviewProbeEnabled = false;
+  1319→                            diag("Live view probe: OperationNotSupported — probe dimatikan");
+  1320→                        }
+  1321→                    } catch (Exception ignored) {}
+  1322→                }
+  1323→                // Frame fetch — GetObject(0xFFFFC002, 1800ms)
+  1324→                try {
+  1325→                    r = sendCommandAndReceive(OP_GET_OBJECT,
+  1326→                            new int[]{ HANDLE_SONY_LIVEVIEW }, 1800);
+  1327→                } catch (Exception e) {
+  1328→                    r = null;
+  1329→                }
+  1330→            } else if (vendorId == 1193) {       // Canon
+  1331→                if (!liveViewEnabled) {
+  1332→                    sendCommandAndReceive(PTP_OC_CANON_RemoteLiveView, new int[]{ 1, 0 }, 2500);
+  1333→                    liveViewEnabled = true;
+  1334→                }
+  1335→                r = sendCommandAndReceive(PTP_OC_CANON_GetLiveViewImage, new int[0], 2500);
+  1336→            } else if (vendorId == 1200) {       // Nikon
+  1337→                r = sendCommandAndReceive(PTP_OC_NIKON_GetLiveViewImage, new int[0], 2500);
+  1338→            } else {
+  1339→                JSObject ret = new JSObject();
+  1340→                ret.put("ok", false);
+  1341→                ret.put("supported", false);
+  1342→                ret.put("message", "Live view not implemented for vendor 0x" + Integer.toHexString(vendorId));
+  1343→                call.resolve(ret);
+  1344→                return;
+  1345→            }
+  1346→
+  1347→            if (r == null || r.responseCode != RESP_OK || r.data == null || r.data.length < 16) {
+  1348→                JSObject ret = new JSObject();
+  1349→                ret.put("ok", false);
+  1350→                ret.put("supported", true);
+  1351→                ret.put("enabled", false);
+  1352→                ret.put("message", "Live view belum aktif — mode foto-only. Tekan tombol capture untuk foto full-res dari DSLR.");
+  1353→                call.resolve(ret);
+  1354→                return;
+  1355→            }
+  1356→
+  1357→            byte[] jpg = extractEmbeddedJpeg(r.data);
+  1358→            if (jpg == null || jpg.length < 4) {
+  1359→                JSObject ret = new JSObject();
+  1360→                ret.put("ok", false);
+  1361→                ret.put("supported", true);
+  1362→                ret.put("message", "Live view data did not contain JPEG (" + r.data.length + "B)");
+  1363→                call.resolve(ret);
+  1364→                return;
+  1365→            }
+  1366→            String base64 = Base64.encodeToString(jpg, Base64.NO_WRAP);
+  1367→            JSObject ret = new JSObject();
+  1368→            ret.put("ok", true);
+  1369→            ret.put("supported", true);
+  1370→            ret.put("enabled", true);
+  1371→            ret.put("base64", base64);
+  1372→            ret.put("mime_type", "image/jpeg");
+  1373→            ret.put("size", jpg.length);
+  1374→            call.resolve(ret);
+  1375→        } catch (Exception e) {
+  1376→            Log.e(TAG, "getLiveViewFrame failed", e);
+  1377→            call.reject("getLiveViewFrame failed: " + e.getMessage());
+  1378→        }
+  1379→    }
+  1380→
+  1381→    @PluginMethod
+  1382→    public void closeCamera(PluginCall call) {
+  1383→        closeCameraInternal();
+  1384→        JSObject ret = new JSObject();
+  1385→        ret.put("ok", true);
+  1386→        call.resolve(ret);
+  1387→    }
+  1388→
+  1389→    // ═════════════════════════════════════════════════════════════════
+  1390→    // GetDeviceInfo for JS display
+  1391→    // ═════════════════════════════════════════════════════════════════
+  1392→
+  1393→    private JSObject ptpGetDeviceInfoJS() {
+  1394→        try {
+  1395→            PtpResult r = sendCommandAndReceive(OP_GET_DEVICE_INFO, new int[0], 2500);
+  1396→            if (r.responseCode != RESP_OK || r.data == null || r.data.length < 20) return null;
+  1397→            ByteBuffer bb = ByteBuffer.wrap(r.data).order(ByteOrder.LITTLE_ENDIAN);
+  1398→            bb.position(8);                          // skip StandardVersion + VendorExtID + VendorExtVersion
+  1399→            skipPtpString(bb);                       // VendorExtensionDesc
+  1400→            bb.getShort();                           // FunctionalMode
+  1401→            int opsCount = bb.getInt();              // OperationsSupported count (UINT32)
+  1402→            bb.position(bb.position() + opsCount * 2); // skip OperationsSupported elements
+  1403→            skipPtpUInt16Array(bb);                   // EventsSupported
+  1404→            skipPtpUInt16Array(bb);                   // DevicePropSupported
+  1405→            skipPtpUInt16Array(bb);                   // CaptureFormats
+  1406→            skipPtpUInt16Array(bb);                   // OutputFormats
+  1407→            String manufacturer = readPtpString(bb);
+  1408→            String model = readPtpString(bb);
+  1409→            String deviceVersion = readPtpString(bb);
+  1410→            String serialNumber = readPtpString(bb);
+  1411→
+  1412→            JSObject info = new JSObject();
+  1413→            info.put("manufacturer", manufacturer);
+  1414→            info.put("model", model);
+  1415→            info.put("device_version", deviceVersion);
+  1416→            info.put("serial_number", serialNumber);
+  1417→            info.put("operations_supported", opsCount);
+  1418→            return info;
+  1419→        } catch (Exception e) {
+  1420→            Log.w(TAG, "GetDeviceInfo parse failed: " + e.getMessage());
+  1421→            return null;
+  1422→        }
+  1423→    }
+  1424→
+  1425→    /** Wait on the interrupt endpoint for an ObjectAdded (0x4002) event, return the new handle. */
+  1426→    private int waitForObjectAdded(int timeoutMs) {
+  1427→        if (endpointInterrupt == null) return 0;
+  1428→        long deadline = System.currentTimeMillis() + timeoutMs;
+  1429→        byte[] buf = new byte[Math.max(64, endpointInterrupt.getMaxPacketSize())];
+  1430→        while (System.currentTimeMillis() < deadline) {
+  1431→            int n = connection.bulkTransfer(endpointInterrupt, buf, buf.length, 1500);
+  1432→            if (n < 12) continue;
+  1433→            ByteBuffer bb = ByteBuffer.wrap(buf, 0, n).order(ByteOrder.LITTLE_ENDIAN);
+  1434→            bb.getInt();               // length u32
+  1435→            int type = bb.getShort() & 0xFFFF;
+  1436→            int event = bb.getShort() & 0xFFFF;
+  1437→            bb.getInt();                // transaction
+  1438→            if (type == TYPE_EVENT && event == EVENT_OBJECT_ADDED) {
+  1439→                return bb.getInt();
+  1440→            }
+  1441→            if (type == TYPE_EVENT && event == 0x400D) { // CaptureComplete
+  1442→                continue;
+  1443→            }
+  1444→        }
+  1445→        return 0;
+  1446→    }
+  1447→
+  1448→    /** Get the latest object handle on the camera (fallback when the interrupt event is missed). */
+  1449→    private int getLatestObjectHandle() {
+  1450→        try {
+  1451→            PtpResult r = sendCommandAndReceive(OP_GET_OBJECT_HANDLES,
+  1452→                    new int[]{ 0xFFFFFFFF, 0x0000, 0x00000000 }, 5000);
+  1453→            if (r.responseCode != RESP_OK || r.data == null || r.data.length < 4) return 0;
+  1454→            ByteBuffer bb = ByteBuffer.wrap(r.data).order(ByteOrder.LITTLE_ENDIAN);
+  1455→            int count = bb.getInt();
+  1456→            if (count <= 0) return 0;
+  1457→            int last = 0;
+  1458→            for (int i = 0; i < count; i++) last = bb.getInt();
+  1459→            return last;
+  1460→        } catch (Exception e) {
+  1461→            return 0;
+  1462→        }
+  1463→    }
+  1464→
+  1465→    /** GetObject(handle) — fetch the file bytes for a given handle. */
+  1466→    private byte[] getObject(int handle) {
+  1467→        try {
+  1468→            PtpResult r = sendCommandAndReceive(OP_GET_OBJECT, new int[]{ handle }, 15000);
+  1469→            if (r.responseCode != RESP_OK || r.data == null) return null;
+  1470→            return r.data;
+  1471→        } catch (Exception e) {
+  1472→            return null;
+  1473→        }
+  1474→    }
+  1475→
+  1476→    // ═════════════════════════════════════════════════════════════════
+  1477→    // Helpers
+  1478→    // ═════════════════════════════════════════════════════════════════
+  1479→
+  1480→    private String ptpResponseCodeName(int code) {
+  1481→        switch (code) {
+  1482→            case 0x2001: return "OK";
+  1483→            case 0x2002: return "InvalidParameter";
+  1484→            case 0x2003: return "SessionNotOpen";
+  1485→            case 0x2004: return "InvalidTransactionID";
+  1486→            case 0x2005: return "OperationNotSupported";
+  1487→            case 0x2006: return "ParameterNotSupported";
+  1488→            case 0x2009: return "InvalidObjectHandle";
+  1489→            case 0x200A: return "StoreNotAvailable";
+  1490→            case 0x2019: return "DeviceBusy";
+  1491→            case 0x201E: return "SessionAlreadyOpen";
+  1492→            case 0xA001: return "VendorExtensionNotSupported";
+  1493→            case -1: return "NoConnection";
+  1494→            case -2: return "ShortRead";
+  1495→            case -3: return "SendFailed";
+  1496→            default: return "Unknown_0x" + Integer.toHexString(code);
+  1497→        }
+  1498→    }
+  1499→
+  1500→    /** AlphaBooth: findPreferredPtpInterface — 3-tier, exact. */
+  1501→    private UsbInterface findPreferredPtpInterface(UsbDevice device) {
+  1502→        int n = device.getInterfaceCount();
+  1503→        // Tier 1: class=6 / subclass=1 / protocol=1 + bulk pair
+  1504→        for (int i = 0; i < n; i++) {
+  1505→            UsbInterface iface = device.getInterface(i);
+  1506→            if (iface.getInterfaceClass() == 6
+  1507→                    && iface.getInterfaceSubclass() == 1
+  1508→                    && iface.getInterfaceProtocol() == 1
+  1509→                    && hasBulkPair(iface)) {
+  1510→                diag("PTP interface tier1 #" + i + " (6/1/1 + bulk pair)");
+  1511→                return iface;
+  1512→            }
+  1513→        }
+  1514→        // Tier 2: class=6 + bulk pair
+  1515→        for (int i = 0; i < n; i++) {
+  1516→            UsbInterface iface = device.getInterface(i);
+  1517→            if (iface.getInterfaceClass() == 6 && hasBulkPair(iface)) {
+  1518→                diag("PTP interface tier2 #" + i + " (class 6 + bulk pair)");
+  1519→                return iface;
+  1520→            }
+  1521→        }
+  1522→        // Tier 3: class=255 (vendor-specific) + Sony + bulk pair
+  1523→        if (device.getVendorId() == SONY_VENDOR_ID) {
+  1524→            for (int i = 0; i < n; i++) {
+  1525→                UsbInterface iface = device.getInterface(i);
+  1526→                if (iface.getInterfaceClass() == 255 && hasBulkPair(iface)) {
+  1527→                    diag("PTP interface tier3 #" + i + " (vendor 255 Sony + bulk pair)");
+  1528→                    return iface;
+  1529→                }
+  1530→            }
+  1531→        }
+  1532→        return null;
+  1533→    }
+  1534→
+  1535→    /** AlphaBooth: hasBulkPair — exact. */
+  1536→    private boolean hasBulkPair(UsbInterface intf) {
+  1537→        boolean hasIn = false, hasOut = false;
+  1538→        int endpointCount = intf.getEndpointCount();
+  1539→        for (int i = 0; i < endpointCount; i++) {
+  1540→            UsbEndpoint ep = intf.getEndpoint(i);
+  1541→            if (ep.getType() == UsbConstants.USB_ENDPOINT_XFER_BULK) {
+  1542→                if (ep.getDirection() == UsbConstants.USB_DIR_IN) hasIn = true;
+  1543→                if (ep.getDirection() == UsbConstants.USB_DIR_OUT) hasOut = true;
+  1544→            }
+  1545→        }
+  1546→        return hasIn && hasOut;
+  1547→    }
+  1548→
+  1549→    /** AlphaBooth: buildEndpointSummary — "IF0:0x6/1/1(3ep) | IF1:0xE/2/0(1ep)". */
+  1550→    private String buildInterfaceSummary(UsbDevice device) {
+  1551→        StringBuilder sb = new StringBuilder();
+  1552→        for (int i = 0; i < device.getInterfaceCount(); i++) {
+  1553→            UsbInterface iface = device.getInterface(i);
+  1554→            if (i > 0) sb.append(" | ");
+  1555→            sb.append("IF").append(i)
+  1556→              .append(":0x").append(Integer.toHexString(iface.getInterfaceClass()))
+  1557→              .append("/").append(iface.getInterfaceSubclass())
+  1558→              .append("/").append(iface.getInterfaceProtocol())
+  1559→              .append("(").append(iface.getEndpointCount()).append("ep)");
+  1560→        }
+  1561→        return sb.toString();
+  1562→    }
+  1563→
+  1564→    private boolean isPTPDevice(UsbDevice device) {
+  1565→        if (device == null) return false;
+  1566→        int n = device.getInterfaceCount();
+  1567→        for (int i = 0; i < n; i++) {
+  1568→            UsbInterface iface = device.getInterface(i);
+  1569→            if (iface.getInterfaceClass() == 6) return true;
+  1570→        }
+  1571→        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+  1572→            if (device.getDeviceClass() == 6) return true;
+  1573→        }
+  1574→        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+  1575→            int vid = device.getVendorId();
+  1576→            if (vid == SONY_VENDOR_ID) {
+  1577→                String pname = device.getProductName();
+  1578→                if (pname != null && (pname.contains("ILCE") || pname.contains("ILME")
+  1579→                        || pname.contains("DSLR-A") || pname.contains("SLT-A"))) {
+  1580→                    return true;
+  1581→                }
+  1582→            }
+  1583→        }
+  1584→        return false;
+  1585→    }
+  1586→
+  1587→    private String buildDeviceId(UsbDevice device) {
+  1588→        StringBuilder sb = new StringBuilder();
+  1589→        sb.append("ptp:");
+  1590→        sb.append(device.getVendorId()).append('-');
+  1591→        sb.append(device.getProductId());
+  1592→        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+  1593→            try {
+  1594→                String sn = device.getSerialNumber();
+  1595→                if (sn != null && !sn.isEmpty()) {
+  1596→                    sb.append('-').append(sn.replace(':', '_').replace('/', '_'));
+  1597→                }
+  1598→            } catch (SecurityException ignored) {
+  1599→                // getSerialNumber needs USB permission; skip if not granted yet
+  1600→            }
+  1601→        }
+  1602→        return sb.toString();
+  1603→    }
+  1604→
+  1605→    private UsbDevice findDeviceById(String id) {
+  1606→        if (usbManager == null || id == null) return null;
+  1607→        for (UsbDevice device : usbManager.getDeviceList().values()) {
+  1608→            if (buildDeviceId(device).equals(id)) return device;
+  1609→        }
+  1610→        return null;
+  1611→    }
+  1612→
+  1613→    private String describeDevice(UsbDevice device) {
+  1614→        StringBuilder sb = new StringBuilder();
+  1615→        sb.append(lookupVendorName(device.getVendorId()));
+  1616→        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+  1617→            String pname = device.getProductName();
+  1618→            if (pname != null && !pname.isEmpty()) sb.append(' ').append(pname);
+  1619→            else sb.append(" DSLR");
+  1620→        } else {
+  1621→            sb.append(" DSLR");
+  1622→        }
+  1623→        sb.append(" (").append(String.format("0x%04X:0x%04X", device.getVendorId(), device.getProductId())).append(')');
+  1624→        return sb.toString();
+  1625→    }
+  1626→
+  1627→    private String lookupVendorName(int vendorId) {
+  1628→        switch (vendorId) {
+  1629→            case 1193: return "Canon";
+  1630→            case 1200: return "Nikon";
+  1631→            case 1356: return "Sony";
+  1632→            case 1227: return "Fuji";
+  1633→            case 1972: return "Olympus";
+  1634→            case 2583: return "Pentax";
+  1635→            case 1482: return "Ricoh";
+  1636→            case 1242: return "Panasonic";
+  1637→            case 6790: return "Leica";
+  1638→            default:   return "DSLR";
+  1639→        }
+  1640→    }
+  1641→
+  1642→    @SuppressWarnings("deprecation")
+  1643→    private PendingIntent buildPendingIntent() {
+  1644→        Intent intent = new Intent(ACTION_USB_PERMISSION);
+  1645→        intent.setPackage(getContext().getPackageName());
+  1646→        int flags = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+  1647→                ? PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
+  1648→                : PendingIntent.FLAG_UPDATE_CURRENT;
+  1649→        return PendingIntent.getBroadcast(getContext(), 0, intent, flags);
+  1650→    }
+  1651→
+  1652→    /** AlphaBooth: disconnectInternal — exact structure. */
+  1653→    private void closeCameraInternal() {
+  1654→        try {
+  1655→            if (eventDrainThread != null) {
+  1656→                eventDrainThread.interrupt();
+  1657→                eventDrainThread = null;
+  1658→            }
+  1659→        } catch (Exception ignored) {}
+  1660→        isSonySdioActive = false;
+  1661→        try {
+  1662→            if (sessionOpen && connection != null) {
+  1663→                try {
+  1664→                    sendCommandAndReceive(OP_CLOSE_SESSION, new int[0], 400);
+  1665→                } catch (Exception ignored) {}
+  1666→            }
+  1667→        } catch (Exception ignored) {}
+  1668→        try {
+  1669→            if (ptpInterface != null && connection != null) {
+  1670→                connection.releaseInterface(ptpInterface);
+  1671→            }
+  1672→        } catch (Exception ignored) {}
+  1673→        try { if (connection != null) connection.close(); } catch (Exception ignored) {}
+  1674→        sessionOpen = false;
+  1675→        liveViewEnabled = false;
+  1676→        liveviewProbeEnabled = true;
+  1677→        connection = null;
+  1678→        ptpInterface = null;
+  1679→        endpointIn = null;
+  1680→        endpointOut = null;
+  1681→        endpointInterrupt = null;
+  1682→        currentDevice = null;
+  1683→    }
+  1684→}
+  1685→

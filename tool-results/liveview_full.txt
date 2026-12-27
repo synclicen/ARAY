@@ -1,0 +1,1139 @@
+0000 move-object/from16           v1, v35
+0002 iget-object                  v0, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$0 Ljava/lang/Object;
+0004 move-object                  v2, v0
+0005 check-cast                   v2, Lkotlinx/coroutines/CoroutineScope;
+0007 invoke-static                Lkotlin/coroutines/intrinsics/IntrinsicsKt;->getCOROUTINE_SUSPENDED()Ljava/lang/Object;
+000a move-result-object           v0
+000b iget                         v3, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->label I
+000d const/4                      v4, 0
+000e const/4                      v6, 1
+000f packed-switch                v3, +0000755h
+0012 new-instance                 v0, Ljava/lang/IllegalStateException;
+0014 const-string                 v1, "call to 'resume' before 'invoke' with coroutine"
+0016 invoke-direct                v0, v1, Ljava/lang/IllegalStateException;-><init>(Ljava/lang/String;)V
+0019 throw                        v0
+001a iget                         v3, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$2 I
+001c iget                         v7, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$1 I
+001e iget-wide                    v8, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->J$0 J
+0020 iget                         v10, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$0 I
+0022 iget-object                  v11, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$3 Ljava/lang/Object;
+0024 check-cast                   v11, Lcom/example/camera/SonyUsbPtpController$PtpResult;
+0026 iget-object                  v12, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$2 Ljava/lang/Object;
+0028 check-cast                   v12, Lkotlin/Result;
+002a iget-object                  v13, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$1 Ljava/lang/Object;
+002c check-cast                   v13, Lkotlin/jvm/internal/Ref$BooleanRef;
+002e invoke-static/range          v36, Lkotlin/ResultKt;->throwOnFailure(Ljava/lang/Object;)V
+0031 move-object                  v6, v4
+0032 move-object                  v4, v1
+0033 move                         v1, v10
+0034 move                         v10, v3
+0035 move-object                  v3, v2
+0036 move-object/from16           v2, v36
+0038 goto/16                      +6b2h
+003a iget                         v3, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$3 I
+003c iget                         v7, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$2 I
+003e iget                         v8, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$1 I
+0040 iget-wide                    v9, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->J$0 J
+0042 iget                         v11, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$0 I
+0044 iget-object                  v12, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$3 Ljava/lang/Object;
+0046 check-cast                   v12, Lcom/example/camera/SonyUsbPtpController$PtpResult;
+0048 iget-object                  v13, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$2 Ljava/lang/Object;
+004a check-cast                   v13, Lkotlin/Result;
+004c iget-object                  v14, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$1 Ljava/lang/Object;
+004e check-cast                   v14, Lkotlin/jvm/internal/Ref$BooleanRef;
+0050 invoke-static/range          v36, Lkotlin/ResultKt;->throwOnFailure(Ljava/lang/Object;)V
+0053 move-object                  v4, v14
+0054 move-object                  v14, v12
+0055 move-object                  v12, v1
+0056 move                         v1, v3
+0057 move-object                  v3, v0
+0058 move-object/from16           v0, v36
+005a goto/16                      +651h
+005c iget                         v3, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$3 I
+005e iget                         v7, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$2 I
+0060 iget                         v8, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$1 I
+0062 iget-wide                    v9, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->J$0 J
+0064 iget                         v11, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$0 I
+0066 iget-object                  v12, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$3 Ljava/lang/Object;
+0068 check-cast                   v12, Lcom/example/camera/SonyUsbPtpController$PtpResult;
+006a iget-object                  v13, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$2 Ljava/lang/Object;
+006c check-cast                   v13, Lkotlin/Result;
+006e iget-object                  v14, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$1 Ljava/lang/Object;
+0070 check-cast                   v14, Lkotlin/jvm/internal/Ref$BooleanRef;
+0072 invoke-static/range          v36, Lkotlin/ResultKt;->throwOnFailure(Ljava/lang/Object;)V
+0075 move-object                  v4, v14
+0076 move-object                  v14, v12
+0077 move-object                  v12, v1
+0078 move                         v1, v3
+0079 move-object                  v3, v0
+007a move-object/from16           v0, v36
+007c goto/16                      +5f5h
+007e move-exception               v0
+007f move-object                  v12, v1
+0080 move-object                  v4, v2
+0081 move                         v3, v7
+0082 move                         v7, v8
+0083 move-wide                    v8, v9
+0084 move                         v10, v11
+0085 move-object                  v13, v14
+0086 move-object/from16           v2, v36
+0088 goto/16                      +6cdh
+008a move-exception               v0
+008b move-object                  v12, v1
+008c move-object                  v4, v2
+008d move                         v3, v7
+008e move                         v7, v8
+008f move-wide                    v8, v9
+0090 move                         v10, v11
+0091 move-object                  v13, v14
+0092 move-object/from16           v2, v36
+0094 goto/16                      +6beh
+0096 iget                         v3, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$2 I
+0098 iget                         v7, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$1 I
+009a iget-wide                    v8, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->J$0 J
+009c iget                         v10, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$0 I
+009e iget-object                  v11, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$3 Ljava/lang/Object;
+00a0 check-cast                   v11, Lcom/example/camera/SonyUsbPtpController$PtpResult;
+00a2 iget-object                  v12, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$2 Ljava/lang/Object;
+00a4 check-cast                   v12, Lkotlin/Result;
+00a6 iget-object                  v13, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$1 Ljava/lang/Object;
+00a8 check-cast                   v13, Lkotlin/jvm/internal/Ref$BooleanRef;
+00aa invoke-static/range          v36, Lkotlin/ResultKt;->throwOnFailure(Ljava/lang/Object;)V
+00ad move-object                  v14, v12
+00ae move-object                  v12, v1
+00af move-object                  v1, v14
+00b0 move-object                  v14, v11
+00b1 move                         v11, v10
+00b2 move-wide                    v9, v8
+00b3 move                         v8, v7
+00b4 move                         v7, v3
+00b5 move-object                  v3, v0
+00b6 move-object/from16           v0, v36
+00b8 goto/16                      +4a3h
+00ba iget                         v3, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$2 I
+00bc iget                         v7, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$1 I
+00be iget-wide                    v8, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->J$0 J
+00c0 iget                         v10, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$0 I
+00c2 iget-object                  v11, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$4 Ljava/lang/Object;
+00c4 check-cast                   v11, [B
+00c6 iget-object                  v12, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$3 Ljava/lang/Object;
+00c8 check-cast                   v12, Lcom/example/camera/SonyUsbPtpController$PtpResult;
+00ca iget-object                  v13, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$2 Ljava/lang/Object;
+00cc check-cast                   v13, Lkotlin/Result;
+00ce iget-object                  v14, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$1 Ljava/lang/Object;
+00d0 check-cast                   v14, Lkotlin/jvm/internal/Ref$BooleanRef;
+00d2 invoke-static/range          v36, Lkotlin/ResultKt;->throwOnFailure(Ljava/lang/Object;)V
+00d5 move-object                  v4, v14
+00d6 move-object                  v14, v12
+00d7 move-object                  v12, v1
+00d8 move                         v1, v7
+00d9 move                         v7, v3
+00da move-object                  v3, v0
+00db move-object/from16           v0, v36
+00dd goto/16                      +430h
+00df move-exception               v0
+00e0 move-object                  v12, v1
+00e1 move-object                  v4, v2
+00e2 move-object                  v13, v14
+00e3 move-object/from16           v2, v36
+00e5 goto/16                      +670h
+00e7 move-exception               v0
+00e8 move-object                  v12, v1
+00e9 move-object                  v4, v2
+00ea move-object                  v13, v14
+00eb move-object/from16           v2, v36
+00ed goto/16                      +665h
+00ef iget                         v3, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$2 I
+00f1 iget                         v7, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$1 I
+00f3 iget-wide                    v8, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->J$0 J
+00f5 iget                         v10, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$0 I
+00f7 iget-object                  v11, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$3 Ljava/lang/Object;
+00f9 check-cast                   v11, Lcom/example/camera/SonyUsbPtpController$PtpResult;
+00fb iget-object                  v12, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$2 Ljava/lang/Object;
+00fd check-cast                   v12, Lkotlin/Result;
+00ff iget-object                  v13, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$1 Ljava/lang/Object;
+0101 check-cast                   v13, Lkotlin/jvm/internal/Ref$BooleanRef;
+0103 invoke-static/range          v36, Lkotlin/ResultKt;->throwOnFailure(Ljava/lang/Object;)V
+0106 move-object                  v4, v1
+0107 move                         v1, v10
+0108 move                         v10, v3
+0109 move-object                  v3, v2
+010a move-object/from16           v2, v36
+010c goto/16                      +1ffh
+010e const/4                      v3, 0
+010f iget                         v7, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$2 I
+0111 iget                         v8, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$1 I
+0113 iget-wide                    v9, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->J$0 J
+0115 iget                         v11, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$0 I
+0117 iget-object                  v12, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$3 Ljava/lang/Object;
+0119 check-cast                   v12, Lcom/example/camera/SonyUsbPtpController;
+011b const/4                      v13, 0
+011c iget-object                  v14, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$2 Ljava/lang/Object;
+011e check-cast                   v14, Lkotlinx/coroutines/sync/Mutex;
+0120 iget-object                  v15, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$1 Ljava/lang/Object;
+0122 check-cast                   v15, Lkotlin/jvm/internal/Ref$BooleanRef;
+0124 invoke-static/range          v36, Lkotlin/ResultKt;->throwOnFailure(Ljava/lang/Object;)V
+0127 move-object                  v4, v2
+0128 move/from16                  v17, v3
+012a move-object/from16           v19, v12
+012c move-object                  v5, v13
+012d move-object                  v13, v15
+012e move-object/from16           v2, v36
+0130 move-object                  v12, v1
+0131 move-object                  v3, v0
+0132 goto/16                      +0f6h
+0134 move-exception               v0
+0135 move-object                  v12, v1
+0136 move-object                  v4, v2
+0137 move                         v3, v7
+0138 move                         v7, v8
+0139 move-wide                    v8, v9
+013a move                         v10, v11
+013b move-object                  v13, v15
+013c move-object/from16           v2, v36
+013e goto/16                      +617h
+0140 move-exception               v0
+0141 move-object                  v12, v1
+0142 move-object                  v4, v2
+0143 move                         v3, v7
+0144 move                         v7, v8
+0145 move-wide                    v8, v9
+0146 move                         v10, v11
+0147 move-object                  v13, v15
+0148 move-object/from16           v2, v36
+014a goto/16                      +608h
+014c iget                         v3, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$2 I
+014e iget                         v7, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$1 I
+0150 iget-wide                    v8, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->J$0 J
+0152 iget                         v10, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$0 I
+0154 iget-object                  v11, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$1 Ljava/lang/Object;
+0156 move-object                  v13, v11
+0157 check-cast                   v13, Lkotlin/jvm/internal/Ref$BooleanRef;
+0159 invoke-static/range          v36, Lkotlin/ResultKt;->throwOnFailure(Ljava/lang/Object;)V
+015c move-object                  v12, v1
+015d move                         v11, v10
+015e move                         v10, v3
+015f move-object                  v3, v2
+0160 move-object/from16           v2, v36
+0162 goto/16                      +08fh
+0164 move-exception               v0
+0165 move-object                  v12, v1
+0166 move-object                  v4, v2
+0167 move-object/from16           v2, v36
+0169 goto/16                      +5ech
+016b move-exception               v0
+016c move-object                  v12, v1
+016d move-object                  v4, v2
+016e move-object/from16           v2, v36
+0170 goto/16                      +5e2h
+0172 invoke-static/range          v36, Lkotlin/ResultKt;->throwOnFailure(Ljava/lang/Object;)V
+0175 iget-object                  v3, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->this$0 Lcom/example/camera/SonyUsbPtpController;
+0177 invoke-static                v3, Lcom/example/camera/SonyUsbPtpController;->access$get_isStreaming$p(Lcom/example/camera/SonyUsbPtpController;)Lkotlinx/coroutines/flow/MutableStateFlow;
+017a move-result-object           v3
+017b invoke-static                v6, Lkotlin/coroutines/jvm/internal/Boxing;->boxBoolean(Z)Ljava/lang/Boolean;
+017e move-result-object           v7
+017f invoke-interface             v3, v7, Lkotlinx/coroutines/flow/MutableStateFlow;->setValue(Ljava/lang/Object;)V
+0182 iget-object                  v3, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->this$0 Lcom/example/camera/SonyUsbPtpController;
+0184 invoke-static                v3, Lcom/example/camera/SonyUsbPtpController;->access$get_exposure$p(Lcom/example/camera/SonyUsbPtpController;)Lkotlinx/coroutines/flow/MutableStateFlow;
+0187 move-result-object           v3
+0188 iget-object                  v7, v1, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->this$0 Lcom/example/camera/SonyUsbPtpController;
+018a invoke-static                v7, Lcom/example/camera/SonyUsbPtpController;->access$get_exposure$p(Lcom/example/camera/SonyUsbPtpController;)Lkotlinx/coroutines/flow/MutableStateFlow;
+018d move-result-object           v7
+018e invoke-interface             v7, Lkotlinx/coroutines/flow/MutableStateFlow;->getValue()Ljava/lang/Object;
+0191 move-result-object           v7
+0192 move-object                  v8, v7
+0193 check-cast                   v8, Lcom/example/data/model/CameraExposureInfo;
+0195 const/16                     v17, 127
+0197 const/16                     v18, 0
+0199 const/4                      v9, 0
+019a const/4                      v10, 0
+019b const/4                      v11, 0
+019c const/4                      v12, 0
+019d const/4                      v13, 0
+019e const/4                      v14, 0
+019f const/4                      v15, 0
+01a0 const-string                 v16, "Meminta frame Live View dari Sony A7..."
+01a2 invoke-static/range          v8 ... v18, Lcom/example/data/model/CameraExposureInfo;->copy$default(Lcom/example/data/model/CameraExposureInfo; Ljava/lang/String; Ljava/lang/String; Ljava/lang/String; Ljava/lang/String; Ljava/lang/Integer; I Ljava/lang/String; Ljava/lang/String; I Ljava/lang/Object;)Lcom/example/data/model/CameraExposureInfo;
+01a5 move-result-object           v7
+01a6 invoke-interface             v3, v7, Lkotlinx/coroutines/flow/MutableStateFlow;->setValue(Ljava/lang/Object;)V
+01a9 const/4                      v3, 0
+01aa invoke-static                Landroid/os/SystemClock;->elapsedRealtime()J
+01ad move-result-wide             v7
+01ae const/4                      v9, 0
+01af const/4                      v10, -1
+01b0 new-instance                 v11, Lkotlin/jvm/internal/Ref$BooleanRef;
+01b2 invoke-direct                v11, Lkotlin/jvm/internal/Ref$BooleanRef;-><init>()V
+01b5 iput-boolean                 v6, v11, Lkotlin/jvm/internal/Ref$BooleanRef;->element Z
+01b7 move-wide                    v12, v7
+01b8 move                         v7, v9
+01b9 move-wide                    v8, v12
+01ba move-object                  v12, v1
+01bb move-object                  v13, v11
+01bc move                         v11, v3
+01bd move-object                  v3, v2
+01be move-object/from16           v2, v36
+01c0 const/4                      v14, 0
+01c1 invoke-interface             v12, Lkotlin/coroutines/Continuation;->getContext()Lkotlin/coroutines/CoroutineContext;
+01c4 move-result-object           v15
+01c5 invoke-static                v15, Lkotlinx/coroutines/JobKt;->isActive(Lkotlin/coroutines/CoroutineContext;)Z
+01c8 move-result                  v14
+01c9 if-eqz                       v14, +56eh
+01cb iget-object                  v14, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->this$0 Lcom/example/camera/SonyUsbPtpController;
+01cd invoke-static                v14, Lcom/example/camera/SonyUsbPtpController;->access$isCapturingPhoto$p(Lcom/example/camera/SonyUsbPtpController;)Z
+01d0 move-result                  v14
+01d1 if-eqz                       v14, +022h
+01d3 move-object                  v14, v12
+01d4 check-cast                   v14, Lkotlin/coroutines/Continuation;
+01d6 iput-object                  v3, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$0 Ljava/lang/Object;
+01d8 iput-object                  v13, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$1 Ljava/lang/Object;
+01da iput-object                  v4, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$2 Ljava/lang/Object;
+01dc iput-object                  v4, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$3 Ljava/lang/Object;
+01de iput                         v11, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$0 I
+01e0 iput-wide                    v8, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->J$0 J
+01e2 iput                         v7, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$1 I
+01e4 iput                         v10, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$2 I
+01e6 iput                         v6, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->label I
+01e8 const-wide/16                v4, 80
+01ea invoke-static                v4, v5, v14, Lkotlinx/coroutines/DelayKt;->delay(J Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+01ed move-result-object           v4
+01ee if-ne                        v4, v0, +003h
+01f0 return-object                v0
+01f1 const/4                      v4, 0
+01f2 goto                         -32h
+01f3 iget-object                  v4, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->this$0 Lcom/example/camera/SonyUsbPtpController;
+01f5 invoke-static                v4, Lcom/example/camera/SonyUsbPtpController;->access$getIoMutex$p(Lcom/example/camera/SonyUsbPtpController;)Lkotlinx/coroutines/sync/Mutex;
+01f8 move-result-object           v4
+01f9 iget-object                  v5, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->this$0 Lcom/example/camera/SonyUsbPtpController;
+01fb move-object                  v14, v4
+01fc nop                          
+01fd const/4                      v4, 0
+01fe const/16                     v17, 0
+0200 move-object                  v6, v12
+0201 check-cast                   v6, Lkotlin/coroutines/Continuation;
+0203 iput-object                  v3, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$0 Ljava/lang/Object;
+0205 iput-object                  v13, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$1 Ljava/lang/Object;
+0207 iput-object                  v14, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$2 Ljava/lang/Object;
+0209 iput-object                  v5, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$3 Ljava/lang/Object;
+020b iput                         v11, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$0 I
+020d iput-wide                    v8, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->J$0 J
+020f iput                         v7, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$1 I
+0211 iput                         v10, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$2 I
+0213 const/4                      v15, 2
+0214 iput                         v15, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->label I
+0216 invoke-interface             v14, v4, v6, Lkotlinx/coroutines/sync/Mutex;->lock(Ljava/lang/Object; Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+0219 move-result-object           v6
+021a if-ne                        v6, v0, +003h
+021c return-object                v0
+021d move-wide/from16             v33, v8
+021f move                         v8, v7
+0220 move                         v7, v10
+0221 move-wide/from16             v9, v33
+0223 move-object/from16           v19, v5
+0225 move-object                  v5, v4
+0226 move-object                  v4, v3
+0227 move-object                  v3, v0
+0228 nop                          
+0229 const/4                      v6, 0
+022a invoke-static/range          v19, Lcom/example/camera/SonyUsbPtpController;->access$isCapturingPhoto$p(Lcom/example/camera/SonyUsbPtpController;)Z
+022d move-result                  v0
+022e if-eqz                       v0, +005h
+0230 const/4                      v0, 0
+0231 goto/16                      +07bh
+0233 sget-object                  v0, Lkotlin/Result;->Companion Lkotlin/Result$Companion;
+0235 move-object/from16           v26, v4
+0237 const/16                     v27, 0
+0239 iget-boolean                 v0, v13, Lkotlin/jvm/internal/Ref$BooleanRef;->element Z
+023b const/16                     v28, -16382
+023d if-eqz                       v0, +044h
+023f sget-object                  v0, Lkotlin/Result;->Companion Lkotlin/Result$Companion;
+0241 move-object/from16           v0, v26
+0243 const/4                      v15, 0
+0244 nop                          
+0245 nop                          
+0246 filled-new-array/range       v28, [I
+0249 move-result-object           v21
+024a nop                          
+024b const/16                     v24, 8
+024d const/16                     v25, 0
+024f const/16                     v20, 4104
+0251 const/16                     v22, 1000
+0253 const/16                     v23, 0
+0255 invoke-static/range          v19 ... v25, Lcom/example/camera/SonyUsbPtpController;->sendCommandAndReceive$default(Lcom/example/camera/SonyUsbPtpController; I [I I Ljava/lang/Integer; I Ljava/lang/Object;)Lcom/example/camera/SonyUsbPtpController$PtpResult;
+0258 move-result-object           v20
+0259 nop                          
+025a invoke-static/range          v20, Lkotlin/Result;->constructor-impl(Ljava/lang/Object;)Ljava/lang/Object;
+025d move-result-object           v0
+025e goto                         +ch
+025f move-exception               v0
+0260 sget-object                  v15, Lkotlin/Result;->Companion Lkotlin/Result$Companion;
+0262 invoke-static                v0, Lkotlin/ResultKt;->createFailure(Ljava/lang/Throwable;)Ljava/lang/Object;
+0265 move-result-object           v0
+0266 invoke-static                v0, Lkotlin/Result;->constructor-impl(Ljava/lang/Object;)Ljava/lang/Object;
+0269 move-result-object           v0
+026a invoke-static                v0, Lkotlin/Result;->isFailure-impl(Ljava/lang/Object;)Z
+026d move-result                  v15
+026e if-eqz                       v15, +003h
+0270 const/4                      v0, 0
+0271 check-cast                   v0, Lcom/example/camera/SonyUsbPtpController$PtpResult;
+0273 nop                          
+0274 if-eqz                       v0, +00ah
+0276 invoke-virtual               v0, Lcom/example/camera/SonyUsbPtpController$PtpResult;->getResponseCode()I
+0279 move-result                  v15
+027a const/16                     v1, 8197
+027c if-ne                        v15, v1, +005h
+027e const/4                      v15, 0
+027f iput-boolean                 v15, v13, Lkotlin/jvm/internal/Ref$BooleanRef;->element Z
+0281 nop                          
+0282 nop                          
+0283 filled-new-array/range       v28, [I
+0286 move-result-object           v21
+0287 nop                          
+0288 const/16                     v24, 8
+028a const/16                     v25, 0
+028c const/16                     v20, 4105
+028e const/16                     v22, 1800
+0290 const/16                     v23, 0
+0292 invoke-static/range          v19 ... v25, Lcom/example/camera/SonyUsbPtpController;->sendCommandAndReceive$default(Lcom/example/camera/SonyUsbPtpController; I [I I Ljava/lang/Integer; I Ljava/lang/Object;)Lcom/example/camera/SonyUsbPtpController$PtpResult;
+0295 move-result-object           v0
+0296 nop                          
+0297 invoke-static                v0, Lkotlin/Result;->constructor-impl(Ljava/lang/Object;)Ljava/lang/Object;
+029a move-result-object           v0
+029b goto                         +ch
+029c move-exception               v0
+029d sget-object                  v1, Lkotlin/Result;->Companion Lkotlin/Result$Companion;
+029f invoke-static                v0, Lkotlin/ResultKt;->createFailure(Ljava/lang/Throwable;)Ljava/lang/Object;
+02a2 move-result-object           v0
+02a3 invoke-static                v0, Lkotlin/Result;->constructor-impl(Ljava/lang/Object;)Ljava/lang/Object;
+02a6 move-result-object           v0
+02a7 invoke-static                v0, Lkotlin/Result;->box-impl(Ljava/lang/Object;)Lkotlin/Result;
+02aa move-result-object           v0
+02ab nop                          
+02ac nop                          
+02ad invoke-interface             v14, v5, Lkotlinx/coroutines/sync/Mutex;->unlock(Ljava/lang/Object;)V
+02b0 nop                          
+02b1 nop                          
+02b2 nop                          
+02b3 if-eqz                       v0, +01eh
+02b5 invoke-virtual               v0, Lkotlin/Result;->unbox-impl()Ljava/lang/Object;
+02b8 move-result-object           v1
+02b9 invoke-static                v1, Lkotlin/Result;->isFailure-impl(Ljava/lang/Object;)Z
+02bc move-result                  v5
+02bd if-eqz                       v5, +003h
+02bf const/4                      v1, 0
+02c0 check-cast                   v1, Lcom/example/camera/SonyUsbPtpController$PtpResult;
+02c2 goto                         +10h
+02c3 move-exception               v0
+02c4 move                         v3, v7
+02c5 move                         v7, v8
+02c6 move-wide                    v8, v9
+02c7 move                         v10, v11
+02c8 goto/16                      +48dh
+02ca move-exception               v0
+02cb move                         v3, v7
+02cc move                         v7, v8
+02cd move-wide                    v8, v9
+02ce move                         v10, v11
+02cf goto/16                      +483h
+02d1 const/4                      v1, 0
+02d2 const/4                      v5, 3
+02d3 if-nez                       v0, +040h
+02d5 move-object                  v6, v12
+02d6 check-cast                   v6, Lkotlin/coroutines/Continuation;
+02d8 iput-object                  v4, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$0 Ljava/lang/Object;
+02da iput-object                  v13, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$1 Ljava/lang/Object;
+02dc invoke-static                v0, Lkotlin/coroutines/jvm/internal/SpillingKt;->nullOutSpilledVariable(Ljava/lang/Object;)Ljava/lang/Object;
+02df move-result-object           v14
+02e0 iput-object                  v14, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$2 Ljava/lang/Object;
+02e2 invoke-static                v1, Lkotlin/coroutines/jvm/internal/SpillingKt;->nullOutSpilledVariable(Ljava/lang/Object;)Ljava/lang/Object;
+02e5 move-result-object           v14
+02e6 iput-object                  v14, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$3 Ljava/lang/Object;
+02e8 iput                         v11, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$0 I
+02ea iput-wide                    v9, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->J$0 J
+02ec iput                         v8, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$1 I
+02ee iput                         v7, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$2 I
+02f0 iput                         v5, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->label I
+02f2 move-object                  v14, v1
+02f3 move-object/from16           v36, v2
+02f5 const-wide/16                v1, 60
+02f7 invoke-static                v1, v2, v6, Lkotlinx/coroutines/DelayKt;->delay(J Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+02fa move-result-object           v1
+02fb if-ne                        v1, v3, +003h
+02fd return-object                v3
+02fe move-object                  v1, v12
+02ff move-object                  v12, v0
+0300 move-object                  v0, v3
+0301 move-object                  v3, v4
+0302 move-object                  v4, v1
+0303 move-wide                    v1, v9
+0304 move                         v10, v7
+0305 move                         v7, v8
+0306 move-wide                    v8, v1
+0307 move                         v1, v11
+0308 move-object                  v11, v14
+0309 move-object/from16           v2, v36
+030b move                         v11, v1
+030c move-object                  v12, v4
+030d const/4                      v4, 0
+030e const/4                      v6, 1
+030f move-object/from16           v1, v35
+0311 goto/16                      -151h
+0313 move-object                  v14, v1
+0314 move-object/from16           v36, v2
+0316 const/4                      v1, 5
+0317 if-eqz                       v14, +210h
+0319 invoke-virtual               v14, Lcom/example/camera/SonyUsbPtpController$PtpResult;->getResponseCode()I
+031c move-result                  v2
+031d const/16                     v6, 8193
+031f if-ne                        v2, v6, +208h
+0321 invoke-virtual               v14, Lcom/example/camera/SonyUsbPtpController$PtpResult;->getData()[B
+0324 move-result-object           v2
+0325 array-length                 v2, v2
+0326 if-nez                       v2, +004h
+0328 const/4                      v2, 1
+0329 goto                         +2h
+032a const/4                      v2, 0
+032b if-nez                       v2, +1fch
+032d iget-object                  v2, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->this$0 Lcom/example/camera/SonyUsbPtpController;
+032f invoke-virtual               v14, Lcom/example/camera/SonyUsbPtpController$PtpResult;->getData()[B
+0332 move-result-object           v5
+0333 invoke-static                v2, v5, Lcom/example/camera/SonyUsbPtpController;->access$extractEmbeddedJpeg(Lcom/example/camera/SonyUsbPtpController; [B)[B
+0336 move-result-object           v2
+0337 if-eqz                       v2, +141h
+0339 array-length                 v5, v2
+033a if-nez                       v5, +004h
+033c const/4                      v5, 1
+033d goto                         +2h
+033e const/4                      v5, 0
+033f if-nez                       v5, +139h
+0341 array-length                 v1, v2
+0342 const/4                      v15, 0
+0343 invoke-static                v2, v15, v1, Landroid/graphics/BitmapFactory;->decodeByteArray([B I I)Landroid/graphics/Bitmap;
+0346 move-result-object           v1
+0347 if-eqz                       v1, +120h
+0349 const/4                      v5, 0
+034a const/4                      v6, -1
+034b iget-object                  v7, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->this$0 Lcom/example/camera/SonyUsbPtpController;
+034d invoke-static                v7, Lcom/example/camera/SonyUsbPtpController;->access$get_liveFrame$p(Lcom/example/camera/SonyUsbPtpController;)Lkotlinx/coroutines/flow/MutableStateFlow;
+0350 move-result-object           v7
+0351 invoke-interface             v7, v1, Lkotlinx/coroutines/flow/MutableStateFlow;->setValue(Ljava/lang/Object;)V
+0354 add-int/lit8                 v7, v11, 1
+0356 invoke-static                Landroid/os/SystemClock;->elapsedRealtime()J
+0359 move-result-wide             v19
+035a sub-long                     v21, v19, v9
+035c const-wide/16                v23, 1000
+035e cmp-long                     v8, v21, v23
+0360 const-string                 v11, "×"
+0362 if-ltz                       v8, +069h
+0364 move-object/from16           v21, v1
+0366 move-object/from16           v17, v2
+0368 int-to-long                  v1, v7
+0369 mul-long                     v1, v1, v23
+036b sub-long                     v22, v19, v9
+036d div-long                     v1, v1, v22
+036f long-to-int                  v1, v1
+0370 iget-object                  v2, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->this$0 Lcom/example/camera/SonyUsbPtpController;
+0372 invoke-static                v2, Lcom/example/camera/SonyUsbPtpController;->access$get_exposure$p(Lcom/example/camera/SonyUsbPtpController;)Lkotlinx/coroutines/flow/MutableStateFlow;
+0375 move-result-object           v2
+0376 iget-object                  v8, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->this$0 Lcom/example/camera/SonyUsbPtpController;
+0378 invoke-static                v8, Lcom/example/camera/SonyUsbPtpController;->access$get_exposure$p(Lcom/example/camera/SonyUsbPtpController;)Lkotlinx/coroutines/flow/MutableStateFlow;
+037b move-result-object           v8
+037c invoke-interface             v8, Lkotlinx/coroutines/flow/MutableStateFlow;->getValue()Ljava/lang/Object;
+037f move-result-object           v8
+0380 move-object/from16           v22, v8
+0382 check-cast                   v22, Lcom/example/data/model/CameraExposureInfo;
+0384 nop                          
+0385 invoke-virtual/range         v21, Landroid/graphics/Bitmap;->getWidth()I
+0388 move-result                  v8
+0389 invoke-virtual/range         v21, Landroid/graphics/Bitmap;->getHeight()I
+038c move-result                  v15
+038d move/from16                  v28, v1
+038f new-instance                 v1, Ljava/lang/StringBuilder;
+0391 invoke-direct                v1, Ljava/lang/StringBuilder;-><init>()V
+0394 invoke-virtual               v1, v8, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+0397 move-result-object           v1
+0398 invoke-virtual               v1, v11, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+039b move-result-object           v1
+039c invoke-virtual               v1, v15, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+039f move-result-object           v1
+03a0 invoke-virtual               v1, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+03a3 move-result-object           v29
+03a4 const-string                 v30, ""
+03a6 const/16                     v31, 31
+03a8 const/16                     v32, 0
+03aa const/16                     v23, 0
+03ac const/16                     v24, 0
+03ae const/16                     v25, 0
+03b0 const/16                     v26, 0
+03b2 const/16                     v27, 0
+03b4 invoke-static/range          v22 ... v32, Lcom/example/data/model/CameraExposureInfo;->copy$default(Lcom/example/data/model/CameraExposureInfo; Ljava/lang/String; Ljava/lang/String; Ljava/lang/String; Ljava/lang/String; Ljava/lang/Integer; I Ljava/lang/String; Ljava/lang/String; I Ljava/lang/Object;)Lcom/example/data/model/CameraExposureInfo;
+03b7 move-result-object           v1
+03b8 invoke-interface             v2, v1, Lkotlinx/coroutines/flow/MutableStateFlow;->setValue(Ljava/lang/Object;)V
+03bb const/4                      v1, 0
+03bc move-wide/from16             v7, v19
+03be move                         v10, v1
+03bf move-object                  v2, v4
+03c0 move-wide                    v8, v7
+03c1 move-object                  v4, v13
+03c2 move-object                  v11, v14
+03c3 move-object/from16           v1, v36
+03c5 move-object                  v13, v0
+03c6 move-object                  v0, v3
+03c7 move                         v7, v5
+03c8 move                         v3, v6
+03c9 goto/16                      +2e9h
+03cb move-object/from16           v21, v1
+03cd move-object/from16           v17, v2
+03cf iget-object                  v1, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->this$0 Lcom/example/camera/SonyUsbPtpController;
+03d1 invoke-static                v1, Lcom/example/camera/SonyUsbPtpController;->access$get_exposure$p(Lcom/example/camera/SonyUsbPtpController;)Lkotlinx/coroutines/flow/MutableStateFlow;
+03d4 move-result-object           v1
+03d5 invoke-interface             v1, Lkotlinx/coroutines/flow/MutableStateFlow;->getValue()Ljava/lang/Object;
+03d8 move-result-object           v1
+03d9 check-cast                   v1, Lcom/example/data/model/CameraExposureInfo;
+03db invoke-virtual               v1, Lcom/example/data/model/CameraExposureInfo;->getLiveViewHint()Ljava/lang/String;
+03de move-result-object           v1
+03df check-cast                   v1, Ljava/lang/CharSequence;
+03e1 invoke-interface             v1, Ljava/lang/CharSequence;->length()I
+03e4 move-result                  v1
+03e5 if-lez                       v1, +004h
+03e7 const/4                      v15, 1
+03e8 goto                         +2h
+03e9 const/4                      v15, 0
+03ea if-eqz                       v15, +04ch
+03ec iget-object                  v1, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->this$0 Lcom/example/camera/SonyUsbPtpController;
+03ee invoke-static                v1, Lcom/example/camera/SonyUsbPtpController;->access$get_exposure$p(Lcom/example/camera/SonyUsbPtpController;)Lkotlinx/coroutines/flow/MutableStateFlow;
+03f1 move-result-object           v1
+03f2 iget-object                  v2, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->this$0 Lcom/example/camera/SonyUsbPtpController;
+03f4 invoke-static                v2, Lcom/example/camera/SonyUsbPtpController;->access$get_exposure$p(Lcom/example/camera/SonyUsbPtpController;)Lkotlinx/coroutines/flow/MutableStateFlow;
+03f7 move-result-object           v2
+03f8 invoke-interface             v2, Lkotlinx/coroutines/flow/MutableStateFlow;->getValue()Ljava/lang/Object;
+03fb move-result-object           v2
+03fc move-object/from16           v22, v2
+03fe check-cast                   v22, Lcom/example/data/model/CameraExposureInfo;
+0400 invoke-virtual/range         v21, Landroid/graphics/Bitmap;->getWidth()I
+0403 move-result                  v2
+0404 invoke-virtual/range         v21, Landroid/graphics/Bitmap;->getHeight()I
+0407 move-result                  v8
+0408 new-instance                 v15, Ljava/lang/StringBuilder;
+040a invoke-direct                v15, Ljava/lang/StringBuilder;-><init>()V
+040d invoke-virtual               v15, v2, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+0410 move-result-object           v2
+0411 invoke-virtual               v2, v11, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+0414 move-result-object           v2
+0415 invoke-virtual               v2, v8, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+0418 move-result-object           v2
+0419 invoke-virtual               v2, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+041c move-result-object           v29
+041d const-string                 v30, ""
+041f const/16                     v31, 63
+0421 const/16                     v32, 0
+0423 const/16                     v23, 0
+0425 const/16                     v24, 0
+0427 const/16                     v25, 0
+0429 const/16                     v26, 0
+042b const/16                     v27, 0
+042d const/16                     v28, 0
+042f invoke-static/range          v22 ... v32, Lcom/example/data/model/CameraExposureInfo;->copy$default(Lcom/example/data/model/CameraExposureInfo; Ljava/lang/String; Ljava/lang/String; Ljava/lang/String; Ljava/lang/String; Ljava/lang/Integer; I Ljava/lang/String; Ljava/lang/String; I Ljava/lang/Object;)Lcom/example/data/model/CameraExposureInfo;
+0432 move-result-object           v2
+0433 invoke-interface             v1, v2, Lkotlinx/coroutines/flow/MutableStateFlow;->setValue(Ljava/lang/Object;)V
+0436 move-object/from16           v1, v36
+0438 move-object                  v2, v4
+0439 move-wide                    v8, v9
+043a move-object                  v4, v13
+043b move-object                  v11, v14
+043c move-object                  v13, v0
+043d move-object                  v0, v3
+043e move                         v3, v6
+043f move                         v10, v7
+0440 move                         v7, v5
+0441 goto/16                      +271h
+0443 move-exception               v0
+0444 move-object/from16           v2, v36
+0446 move                         v3, v6
+0447 move-wide                    v8, v9
+0448 move                         v10, v7
+0449 move                         v7, v5
+044a goto/16                      +30bh
+044c move-exception               v0
+044d move-object/from16           v2, v36
+044f move                         v3, v6
+0450 move-wide                    v8, v9
+0451 move                         v10, v7
+0452 move                         v7, v5
+0453 goto/16                      +2ffh
+0455 move-exception               v0
+0456 move-object/from16           v2, v36
+0458 move                         v7, v5
+0459 move                         v3, v6
+045a move-wide                    v8, v9
+045b move                         v10, v11
+045c goto/16                      +2f9h
+045e move-exception               v0
+045f move-object/from16           v2, v36
+0461 move                         v7, v5
+0462 move                         v3, v6
+0463 move-wide                    v8, v9
+0464 move                         v10, v11
+0465 goto/16                      +2edh
+0467 move-object/from16           v21, v1
+0469 move-object/from16           v17, v2
+046b move-object/from16           v1, v36
+046d move-object                  v2, v4
+046e move-object                  v4, v13
+046f move-object                  v13, v0
+0470 move-object                  v0, v3
+0471 move                         v3, v7
+0472 move                         v7, v8
+0473 move-wide                    v8, v9
+0474 move                         v10, v11
+0475 move-object                  v11, v14
+0476 goto/16                      +23ch
+0478 move-object/from16           v17, v2
+047a add-int/lit8                 v2, v8, 1
+047c if-eq                        v2, v1, +006h
+047e rem-int/lit8                 v1, v2, 25
+0480 if-nez                       v1, +056h
+0482 invoke-virtual               v14, Lcom/example/camera/SonyUsbPtpController$PtpResult;->getData()[B
+0485 move-result-object           v1
+0486 array-length                 v1, v1
+0487 new-instance                 v5, Ljava/lang/StringBuilder;
+0489 invoke-direct                v5, Ljava/lang/StringBuilder;-><init>()V
+048c const-string                 v6, "Frame diterima ("
+048e invoke-virtual               v5, v6, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+0491 move-result-object           v5
+0492 invoke-virtual               v5, v1, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+0495 move-result-object           v1
+0496 const-string                 v5, "B) namun marker JPEG tidak ditemukan."
+0498 invoke-virtual               v1, v5, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+049b move-result-object           v1
+049c invoke-virtual               v1, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+049f move-result-object           v1
+04a0 move-object/from16           v27, v1
+04a2 iget-object                  v1, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->this$0 Lcom/example/camera/SonyUsbPtpController;
+04a4 invoke-static                v1, Lcom/example/camera/SonyUsbPtpController;->access$get_exposure$p(Lcom/example/camera/SonyUsbPtpController;)Lkotlinx/coroutines/flow/MutableStateFlow;
+04a7 move-result-object           v1
+04a8 iget-object                  v5, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->this$0 Lcom/example/camera/SonyUsbPtpController;
+04aa invoke-static                v5, Lcom/example/camera/SonyUsbPtpController;->access$get_exposure$p(Lcom/example/camera/SonyUsbPtpController;)Lkotlinx/coroutines/flow/MutableStateFlow;
+04ad move-result-object           v5
+04ae invoke-interface             v5, Lkotlinx/coroutines/flow/MutableStateFlow;->getValue()Ljava/lang/Object;
+04b1 move-result-object           v5
+04b2 move-object/from16           v19, v5
+04b4 check-cast                   v19, Lcom/example/data/model/CameraExposureInfo;
+04b6 const/16                     v28, 127
+04b8 const/16                     v29, 0
+04ba const/16                     v20, 0
+04bc const/16                     v21, 0
+04be const/16                     v22, 0
+04c0 const/16                     v23, 0
+04c2 const/16                     v24, 0
+04c4 const/16                     v25, 0
+04c6 const/16                     v26, 0
+04c8 invoke-static/range          v19 ... v29, Lcom/example/data/model/CameraExposureInfo;->copy$default(Lcom/example/data/model/CameraExposureInfo; Ljava/lang/String; Ljava/lang/String; Ljava/lang/String; Ljava/lang/String; Ljava/lang/Integer; I Ljava/lang/String; Ljava/lang/String; I Ljava/lang/Object;)Lcom/example/data/model/CameraExposureInfo;
+04cb move-result-object           v5
+04cc move-object/from16           v6, v27
+04ce invoke-interface             v1, v5, Lkotlinx/coroutines/flow/MutableStateFlow;->setValue(Ljava/lang/Object;)V
+04d1 iget-object                  v1, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->$onLog Lkotlin/jvm/functions/Function1;
+04d3 invoke-interface             v1, v6, Lkotlin/jvm/functions/Function1;->invoke(Ljava/lang/Object;)Ljava/lang/Object;
+04d6 move-object                  v1, v12
+04d7 check-cast                   v1, Lkotlin/coroutines/Continuation;
+04d9 iput-object                  v4, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$0 Ljava/lang/Object;
+04db iput-object                  v13, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$1 Ljava/lang/Object;
+04dd invoke-static                v0, Lkotlin/coroutines/jvm/internal/SpillingKt;->nullOutSpilledVariable(Ljava/lang/Object;)Ljava/lang/Object;
+04e0 move-result-object           v5
+04e1 iput-object                  v5, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$2 Ljava/lang/Object;
+04e3 invoke-static                v14, Lkotlin/coroutines/jvm/internal/SpillingKt;->nullOutSpilledVariable(Ljava/lang/Object;)Ljava/lang/Object;
+04e6 move-result-object           v5
+04e7 iput-object                  v5, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$3 Ljava/lang/Object;
+04e9 invoke-static/range          v17, Lkotlin/coroutines/jvm/internal/SpillingKt;->nullOutSpilledVariable(Ljava/lang/Object;)Ljava/lang/Object;
+04ec move-result-object           v5
+04ed iput-object                  v5, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$4 Ljava/lang/Object;
+04ef iput                         v11, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$0 I
+04f1 iput-wide                    v9, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->J$0 J
+04f3 iput                         v2, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$1 I
+04f5 iput                         v7, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$2 I
+04f7 const/4                      v5, 4
+04f8 iput                         v5, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->label I
+04fa const-wide/16                v5, 50
+04fc invoke-static                v5, v6, v1, Lkotlinx/coroutines/DelayKt;->delay(J Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+04ff move-result-object           v1
+0500 if-ne                        v1, v3, +003h
+0502 return-object                v3
+0503 move                         v1, v2
+0504 move-object                  v2, v4
+0505 move-wide                    v8, v9
+0506 move                         v10, v11
+0507 move-object                  v4, v13
+0508 move-object/from16           v11, v17
+050a move-object                  v13, v0
+050b move-object/from16           v0, v36
+050d move                         v11, v1
+050e move-object                  v1, v0
+050f move-object                  v0, v3
+0510 move                         v3, v7
+0511 move                         v7, v11
+0512 move-object                  v11, v14
+0513 goto/16                      +19fh
+0515 move-exception               v0
+0516 move                         v3, v7
+0517 move-wide                    v8, v9
+0518 move                         v10, v11
+0519 move                         v7, v2
+051a move-object/from16           v2, v36
+051c goto/16                      +239h
+051e move-exception               v0
+051f move                         v3, v7
+0520 move-wide                    v8, v9
+0521 move                         v10, v11
+0522 move                         v7, v2
+0523 move-object/from16           v2, v36
+0525 goto/16                      +22dh
+0527 if-eqz                       v14, +03fh
+0529 invoke-virtual               v14, Lcom/example/camera/SonyUsbPtpController$PtpResult;->getResponseCode()I
+052c move-result                  v2
+052d const/16                     v6, 8217
+052f if-ne                        v2, v6, +037h
+0531 move-object                  v2, v12
+0532 check-cast                   v2, Lkotlin/coroutines/Continuation;
+0534 iput-object                  v4, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$0 Ljava/lang/Object;
+0536 iput-object                  v13, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$1 Ljava/lang/Object;
+0538 invoke-static                v0, Lkotlin/coroutines/jvm/internal/SpillingKt;->nullOutSpilledVariable(Ljava/lang/Object;)Ljava/lang/Object;
+053b move-result-object           v5
+053c iput-object                  v5, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$2 Ljava/lang/Object;
+053e invoke-static                v14, Lkotlin/coroutines/jvm/internal/SpillingKt;->nullOutSpilledVariable(Ljava/lang/Object;)Ljava/lang/Object;
+0541 move-result-object           v5
+0542 iput-object                  v5, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$3 Ljava/lang/Object;
+0544 iput                         v11, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$0 I
+0546 iput-wide                    v9, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->J$0 J
+0548 iput                         v8, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$1 I
+054a iput                         v7, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$2 I
+054c iput                         v1, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->label I
+054e const-wide/16                v5, 110
+0550 invoke-static                v5, v6, v2, Lkotlinx/coroutines/DelayKt;->delay(J Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+0553 move-result-object           v1
+0554 if-ne                        v1, v3, +003h
+0556 return-object                v3
+0557 move-object                  v1, v0
+0558 move-object                  v2, v4
+0559 move-object/from16           v0, v36
+055b move-object                  v4, v13
+055c move-object                  v13, v1
+055d move-object                  v1, v0
+055e move-object                  v0, v3
+055f move                         v3, v7
+0560 move                         v7, v8
+0561 move-wide                    v8, v9
+0562 move                         v10, v11
+0563 move-object                  v11, v14
+0564 goto/16                      +14eh
+0566 add-int/lit8                 v1, v8, 1
+0568 if-eqz                       v14, +019h
+056a invoke-virtual               v14, Lcom/example/camera/SonyUsbPtpController$PtpResult;->getResponseCode()I
+056d move-result                  v2
+056e goto                         +14h
+056f move-exception               v0
+0570 move-object/from16           v2, v36
+0572 move                         v3, v7
+0573 move-wide                    v8, v9
+0574 move                         v10, v11
+0575 move                         v7, v1
+0576 goto/16                      +1dfh
+0578 move-exception               v0
+0579 move-object/from16           v2, v36
+057b move                         v3, v7
+057c move-wide                    v8, v9
+057d move                         v10, v11
+057e move                         v7, v1
+057f goto/16                      +1d3h
+0581 const/4                      v2, -1
+0582 if-eq                        v2, v7, +0a1h
+0584 if-eq                        v1, v5, +006h
+0586 rem-int/lit8                 v5, v1, 20
+0588 if-nez                       v5, +09bh
+058a move                         v5, v2
+058b if-eqz                       v14, +036h
+058d const/16                     v6, 16
+058f invoke-static                v6, Lkotlin/text/CharsKt;->checkRadix(I)I
+0592 move-result                  v6
+0593 invoke-static                v2, v6, Ljava/lang/Integer;->toString(I I)Ljava/lang/String;
+0596 move-result-object           v6
+0597 const-string                 v7, "toString(...)"
+0599 invoke-static                v6, v7, Lkotlin/jvm/internal/Intrinsics;->checkNotNullExpressionValue(Ljava/lang/Object; Ljava/lang/String;)V
+059c sget-object                  v7, Ljava/util/Locale;->ROOT Ljava/util/Locale;
+059e invoke-virtual               v6, v7, Ljava/lang/String;->toUpperCase(Ljava/util/Locale;)Ljava/lang/String;
+05a1 move-result-object           v6
+05a2 const-string                 v7, "toUpperCase(...)"
+05a4 invoke-static                v6, v7, Lkotlin/jvm/internal/Intrinsics;->checkNotNullExpressionValue(Ljava/lang/Object; Ljava/lang/String;)V
+05a7 new-instance                 v7, Ljava/lang/StringBuilder;
+05a9 invoke-direct                v7, Ljava/lang/StringBuilder;-><init>()V
+05ac const-string                 v8, "Live View respons 0x"
+05ae invoke-virtual               v7, v8, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+05b1 move-result-object           v7
+05b2 invoke-virtual               v7, v6, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+05b5 move-result-object           v6
+05b6 const-string                 v7, ". Pastikan layar kamera aktif & mode Foto (bukan Playback)."
+05b8 invoke-virtual               v6, v7, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+05bb move-result-object           v6
+05bc invoke-virtual               v6, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+05bf move-result-object           v6
+05c0 goto                         +2ch
+05c1 invoke-virtual               v0, Lkotlin/Result;->unbox-impl()Ljava/lang/Object;
+05c4 move-result-object           v6
+05c5 invoke-static                v6, Lkotlin/Result;->exceptionOrNull-impl(Ljava/lang/Object;)Ljava/lang/Throwable;
+05c8 move-result-object           v6
+05c9 if-eqz                       v6, +008h
+05cb invoke-virtual               v6, Ljava/lang/Throwable;->getMessage()Ljava/lang/String;
+05ce move-result-object           v6
+05cf if-nez                       v6, +004h
+05d1 const-string                 v6, "timeout"
+05d3 new-instance                 v7, Ljava/lang/StringBuilder;
+05d5 invoke-direct                v7, Ljava/lang/StringBuilder;-><init>()V
+05d8 const-string                 v8, "Live View menunggu respons ("
+05da invoke-virtual               v7, v8, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+05dd move-result-object           v7
+05de invoke-virtual               v7, v6, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+05e1 move-result-object           v6
+05e2 const-string                 v7, ")."
+05e4 invoke-virtual               v6, v7, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+05e7 move-result-object           v6
+05e8 invoke-virtual               v6, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+05eb move-result-object           v6
+05ec move-object/from16           v27, v6
+05ee iget-object                  v6, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->this$0 Lcom/example/camera/SonyUsbPtpController;
+05f0 invoke-static                v6, Lcom/example/camera/SonyUsbPtpController;->access$get_exposure$p(Lcom/example/camera/SonyUsbPtpController;)Lkotlinx/coroutines/flow/MutableStateFlow;
+05f3 move-result-object           v6
+05f4 iget-object                  v7, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->this$0 Lcom/example/camera/SonyUsbPtpController;
+05f6 invoke-static                v7, Lcom/example/camera/SonyUsbPtpController;->access$get_exposure$p(Lcom/example/camera/SonyUsbPtpController;)Lkotlinx/coroutines/flow/MutableStateFlow;
+05f9 move-result-object           v7
+05fa invoke-interface             v7, Lkotlinx/coroutines/flow/MutableStateFlow;->getValue()Ljava/lang/Object;
+05fd move-result-object           v7
+05fe move-object/from16           v19, v7
+0600 check-cast                   v19, Lcom/example/data/model/CameraExposureInfo;
+0602 const/16                     v28, 127
+0604 const/16                     v29, 0
+0606 const/16                     v20, 0
+0608 const/16                     v21, 0
+060a const/16                     v22, 0
+060c const/16                     v23, 0
+060e const/16                     v24, 0
+0610 const/16                     v25, 0
+0612 const/16                     v26, 0
+0614 invoke-static/range          v19 ... v29, Lcom/example/data/model/CameraExposureInfo;->copy$default(Lcom/example/data/model/CameraExposureInfo; Ljava/lang/String; Ljava/lang/String; Ljava/lang/String; Ljava/lang/String; Ljava/lang/Integer; I Ljava/lang/String; Ljava/lang/String; I Ljava/lang/Object;)Lcom/example/data/model/CameraExposureInfo;
+0617 move-result-object           v7
+0618 move-object/from16           v8, v27
+061a invoke-interface             v6, v7, Lkotlinx/coroutines/flow/MutableStateFlow;->setValue(Ljava/lang/Object;)V
+061d iget-object                  v6, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->$onLog Lkotlin/jvm/functions/Function1;
+061f invoke-interface             v6, v8, Lkotlin/jvm/functions/Function1;->invoke(Ljava/lang/Object;)Ljava/lang/Object;
+0622 goto                         +2h
+0623 move                         v5, v7
+0624 const/16                     v6, 15
+0626 if-lt                        v1, v6, +054h
+0628 iget-object                  v6, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->this$0 Lcom/example/camera/SonyUsbPtpController;
+062a invoke-static                v6, Lcom/example/camera/SonyUsbPtpController;->access$getConnection$p(Lcom/example/camera/SonyUsbPtpController;)Landroid/hardware/usb/UsbDeviceConnection;
+062d move-result-object           v6
+062e if-eqz                       v6, +012h
+0630 iget-object                  v7, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->this$0 Lcom/example/camera/SonyUsbPtpController;
+0632 const/4                      v8, 0
+0633 invoke-static                v7, Lcom/example/camera/SonyUsbPtpController;->access$getEpIn$p(Lcom/example/camera/SonyUsbPtpController;)Landroid/hardware/usb/UsbEndpoint;
+0636 move-result-object           v15
+0637 if-eqz                       v15, +009h
+0639 const/16                     v17, 0
+063b invoke-static                v7, v6, v15, Lcom/example/camera/SonyUsbPtpController;->access$clearEndpointHalt(Lcom/example/camera/SonyUsbPtpController; Landroid/hardware/usb/UsbDeviceConnection; Landroid/hardware/usb/UsbEndpoint;)V
+063e sget-object                  v7, Lkotlin/Unit;->INSTANCE Lkotlin/Unit;
+0640 move-object                  v6, v12
+0641 check-cast                   v6, Lkotlin/coroutines/Continuation;
+0643 iput-object                  v4, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$0 Ljava/lang/Object;
+0645 iput-object                  v13, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$1 Ljava/lang/Object;
+0647 invoke-static                v0, Lkotlin/coroutines/jvm/internal/SpillingKt;->nullOutSpilledVariable(Ljava/lang/Object;)Ljava/lang/Object;
+064a move-result-object           v7
+064b iput-object                  v7, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$2 Ljava/lang/Object;
+064d invoke-static                v14, Lkotlin/coroutines/jvm/internal/SpillingKt;->nullOutSpilledVariable(Ljava/lang/Object;)Ljava/lang/Object;
+0650 move-result-object           v7
+0651 iput-object                  v7, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$3 Ljava/lang/Object;
+0653 iput                         v11, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$0 I
+0655 iput-wide                    v9, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->J$0 J
+0657 iput                         v1, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$1 I
+0659 iput                         v5, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$2 I
+065b iput                         v2, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$3 I
+065d const/4                      v7, 6
+065e iput                         v7, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->label I
+0660 const-wide/16                v7, 250
+0662 invoke-static                v7, v8, v6, Lkotlinx/coroutines/DelayKt;->delay(J Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+0665 move-result-object           v6
+0666 if-ne                        v6, v3, +003h
+0668 return-object                v3
+0669 move                         v8, v1
+066a move                         v1, v2
+066b move-object                  v2, v4
+066c move                         v7, v5
+066d move-object                  v4, v13
+066e move-object                  v13, v0
+066f move-object/from16           v0, v36
+0671 const/4                      v5, 0
+0672 move-object                  v1, v0
+0673 move-object                  v0, v3
+0674 move                         v3, v7
+0675 move-wide                    v8, v9
+0676 move                         v10, v11
+0677 move-object                  v11, v14
+0678 move                         v7, v5
+0679 goto                         +39h
+067a move-object                  v6, v12
+067b check-cast                   v6, Lkotlin/coroutines/Continuation;
+067d iput-object                  v4, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$0 Ljava/lang/Object;
+067f iput-object                  v13, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$1 Ljava/lang/Object;
+0681 invoke-static                v0, Lkotlin/coroutines/jvm/internal/SpillingKt;->nullOutSpilledVariable(Ljava/lang/Object;)Ljava/lang/Object;
+0684 move-result-object           v7
+0685 iput-object                  v7, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$2 Ljava/lang/Object;
+0687 invoke-static                v14, Lkotlin/coroutines/jvm/internal/SpillingKt;->nullOutSpilledVariable(Ljava/lang/Object;)Ljava/lang/Object;
+068a move-result-object           v7
+068b iput-object                  v7, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$3 Ljava/lang/Object;
+068d iput                         v11, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$0 I
+068f iput-wide                    v9, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->J$0 J
+0691 iput                         v1, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$1 I
+0693 iput                         v5, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$2 I
+0695 iput                         v2, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$3 I
+0697 const/4                      v7, 7
+0698 iput                         v7, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->label I
+069a const-wide/16                v7, 70
+069c invoke-static                v7, v8, v6, Lkotlinx/coroutines/DelayKt;->delay(J Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+069f move-result-object           v6
+06a0 if-ne                        v6, v3, +003h
+06a2 return-object                v3
+06a3 move                         v8, v1
+06a4 move                         v1, v2
+06a5 move-object                  v2, v4
+06a6 move                         v7, v5
+06a7 move-object                  v4, v13
+06a8 move-object                  v13, v0
+06a9 move-object/from16           v0, v36
+06ab move-object                  v1, v0
+06ac move-object                  v0, v3
+06ad move                         v3, v7
+06ae move                         v7, v8
+06af move-wide                    v8, v9
+06b0 move                         v10, v11
+06b1 move-object                  v11, v14
+06b2 move-object                  v5, v12
+06b3 check-cast                   v5, Lkotlin/coroutines/Continuation;
+06b5 iput-object                  v2, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$0 Ljava/lang/Object;
+06b7 iput-object                  v4, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$1 Ljava/lang/Object;
+06b9 invoke-static                v13, Lkotlin/coroutines/jvm/internal/SpillingKt;->nullOutSpilledVariable(Ljava/lang/Object;)Ljava/lang/Object;
+06bc move-result-object           v6
+06bd iput-object                  v6, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$2 Ljava/lang/Object;
+06bf invoke-static                v11, Lkotlin/coroutines/jvm/internal/SpillingKt;->nullOutSpilledVariable(Ljava/lang/Object;)Ljava/lang/Object;
+06c2 move-result-object           v6
+06c3 iput-object                  v6, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$3 Ljava/lang/Object;
+06c5 const/4                      v6, 0
+06c6 iput-object                  v6, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->L$4 Ljava/lang/Object;
+06c8 iput                         v10, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$0 I
+06ca iput-wide                    v8, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->J$0 J
+06cc iput                         v7, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$1 I
+06ce iput                         v3, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->I$2 I
+06d0 const/16                     v14, 8
+06d2 iput                         v14, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->label I
+06d4 const-wide/16                v14, 25
+06d6 invoke-static                v14, v15, v5, Lkotlinx/coroutines/DelayKt;->delay(J Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+06d9 move-result-object           v5
+06da if-ne                        v5, v0, +003h
+06dc return-object                v0
+06dd move-object/from16           v33, v2
+06df move-object                  v2, v1
+06e0 move                         v1, v10
+06e1 move                         v10, v3
+06e2 move-object/from16           v3, v33
+06e4 move-object/from16           v33, v13
+06e6 move-object                  v13, v4
+06e7 move-object                  v4, v12
+06e8 move-object/from16           v12, v33
+06ea move                         v11, v1
+06eb move-object                  v12, v4
+06ec move-object                  v4, v6
+06ed const/4                      v6, 1
+06ee move-object/from16           v1, v35
+06f0 goto/16                      -530h
+06f2 move-exception               v0
+06f3 move-object                  v13, v4
+06f4 move-object                  v4, v2
+06f5 move-object                  v2, v1
+06f6 goto/16                      +05fh
+06f8 move-exception               v0
+06f9 move-object                  v13, v4
+06fa move-object                  v4, v2
+06fb move-object                  v2, v1
+06fc goto/16                      +056h
+06fe move-exception               v0
+06ff move-object/from16           v2, v36
+0701 move                         v7, v1
+0702 move                         v3, v5
+0703 move-wide                    v8, v9
+0704 move                         v10, v11
+0705 goto/16                      +050h
+0707 move-exception               v0
+0708 move-object/from16           v2, v36
+070a move                         v7, v1
+070b move                         v3, v5
+070c move-wide                    v8, v9
+070d move                         v10, v11
+070e goto/16                      +044h
+0710 move-exception               v0
+0711 move-object/from16           v36, v2
+0713 move                         v3, v7
+0714 move                         v7, v8
+0715 move-wide                    v8, v9
+0716 move                         v10, v11
+0717 goto                         +3eh
+0718 move-exception               v0
+0719 move-object/from16           v36, v2
+071b move                         v3, v7
+071c move                         v7, v8
+071d move-wide                    v8, v9
+071e move                         v10, v11
+071f goto                         +33h
+0720 move-exception               v0
+0721 move-object/from16           v36, v2
+0723 invoke-interface             v14, v5, Lkotlinx/coroutines/sync/Mutex;->unlock(Ljava/lang/Object;)V
+0726 throw                        v0
+0727 move-exception               v0
+0728 move-object/from16           v2, v36
+072a move                         v3, v7
+072b move                         v7, v8
+072c move-wide                    v8, v9
+072d move                         v10, v11
+072e goto                         +27h
+072f move-exception               v0
+0730 move-object/from16           v2, v36
+0732 move                         v3, v7
+0733 move                         v7, v8
+0734 move-wide                    v8, v9
+0735 move                         v10, v11
+0736 goto                         +1ch
+0737 iget-object                  v0, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->this$0 Lcom/example/camera/SonyUsbPtpController;
+0739 invoke-static                v0, Lcom/example/camera/SonyUsbPtpController;->access$get_isStreaming$p(Lcom/example/camera/SonyUsbPtpController;)Lkotlinx/coroutines/flow/MutableStateFlow;
+073c move-result-object           v0
+073d const/4                      v15, 0
+073e invoke-static                v15, Lkotlin/coroutines/jvm/internal/Boxing;->boxBoolean(Z)Ljava/lang/Boolean;
+0741 move-result-object           v1
+0742 invoke-interface             v0, v1, Lkotlinx/coroutines/flow/MutableStateFlow;->setValue(Ljava/lang/Object;)V
+0745 nop                          
+0746 sget-object                  v0, Lkotlin/Unit;->INSTANCE Lkotlin/Unit;
+0748 return-object                v0
+0749 move-exception               v0
+074a move-object                  v4, v3
+074b move                         v3, v10
+074c move                         v10, v11
+074d goto                         +8h
+074e move-exception               v0
+074f move-object                  v4, v3
+0750 move                         v3, v10
+0751 move                         v10, v11
+0752 nop                          
+0753 throw                        v0
+0754 move-exception               v0
+0755 iget-object                  v1, v12, Lcom/example/camera/SonyUsbPtpController$startLiveviewPolling$1;->this$0 Lcom/example/camera/SonyUsbPtpController;
+0757 invoke-static                v1, Lcom/example/camera/SonyUsbPtpController;->access$get_isStreaming$p(Lcom/example/camera/SonyUsbPtpController;)Lkotlinx/coroutines/flow/MutableStateFlow;
+075a move-result-object           v1
+075b const/4                      v15, 0
+075c invoke-static                v15, Lkotlin/coroutines/jvm/internal/Boxing;->boxBoolean(Z)Ljava/lang/Boolean;
+075f move-result-object           v5
+0760 invoke-interface             v1, v5, Lkotlinx/coroutines/flow/MutableStateFlow;->setValue(Ljava/lang/Object;)V
+0763 throw                        v0
+0764 packed-switch-payload        0 1 2 3 4 5 6 7 8
