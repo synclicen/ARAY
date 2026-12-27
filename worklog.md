@@ -1535,3 +1535,56 @@ LANGKAH USER:
 4. Tekan shutter fisik → capture seperti biasa; live view pause otomatis lalu lanjut.
 5. Kalau masih hitam: Settings → Test PTP Connection → screenshot alert
    (diag_log kini berisi baris "Live View respons 0x…/clearEndpointHalt" dari loop).
+
+---
+Task ID: android-v1.0.142-liveview-d221
+Agent: main
+Task: Live view masih hitam di v1.0.141 — fix untuk Sony A7 IV (ILCE-7M4)
+
+LAPORAN USER (screenshot diagnostic v1.0.141):
+- Session open: true, device ILCE-7M4 (0x054C:0x0DA7), SDIO active: true, capture OK.
+- LiveView ok=false, last response: Unknown_0x200f → GetObject(0xFFFFC002) ditolak
+  AccessDenied TERUS-MENERUS → loop v5.1.0 tidak pernah dapat frame → hitam.
+
+AUDIT (root cause):
+1. Alphabooth (kita port 1:1) memang TIDAK punya mekanisme menunggu live view siap.
+   Smali startLiveviewPolling: boolRef=true → GetObjectInfo(0xFFFFC002)/1000ms,
+   flip ke GetObject/1800ms saat 0x2005 — hasilnya di A7 IV: AccessDenied.
+2. libgphoto2 (camlibs/ptp2/library.c, case PTP_VENDOR_SONY): 0x200F =
+   PTP_RC_AccessDenied "we get those when we are too fast"; live view =
+   GetObjectInfo(0xffffc002) → GetObject(0xffffc002) per frame, 50 tries,
+   InvalidObjectHandle/AccessDenied ditoleransi; init menulis
+   SetExtDevicePropValue(0x9205, 0xD25A PriorityMode, INT8 1).
+3. expo-sony-camera (SonyPtpTransport.kt — verified di A7-series):
+   prepareLiveView() = poll 0x9209 GetAllExtDevicePropInfo 50×100ms sampai
+   properti 0xD221 (LiveViewStatus) != 0 → SATU GetObjectInfo(0xFFFFC002) "prime";
+   getLiveViewJpeg() per frame = GetObjectInfo HARUS OK dulu baru GetObject
+   ("Repeating GetObject alone after AccessDenied can stall the A7 III USB
+   transport"); prepareStillCapture() = 0x9205{0xD25A}=1 + 0x9205{0x5013}=le32(1).
+   KESIMPULAN: A7-series hanya menyajikan handle live-view 0xFFFFC002 saat
+   D221 != 0 — v5.1.x (dan AlphaBooth sendiri) tidak pernah menunggu itu
+   → 0x200F permanen → hitam. Ini bukan bug port-an kita; mekanisme AlphaBooth
+   memang belum cukup untuk body A7 IV.
+
+FIX (v1.0.142 / ptp-v5.2.0 — semua step baru disalin dari referensi kerja):
+1. Parser dataset 0x9209 (SDIExtDevicePropInfo record walk — port SonyPtpProperties.kt)
+   → findSonyPropCurrentValue(data, 0xD221).
+2. initSonySdioHandshake: GetExtDeviceInfo di-RETRY sampai data non-empty
+   (6×150ms per kandidat 200/300); GetAllExtDeviceInfo → log "D221=0x..";
+   lalu prepareSonyRemoteControl(): 0x9205{0xD25A}=[01], 0x9205{0x5013}=le32(1)
+   (non-fatal, runCatching paritas).
+3. prepareSonyLiveView(50): poll 0x9209 tiap 100ms sampai D221 != 0 → satu
+   GetObjectInfo(0xFFFFC002) prime → true. Dipanggil di awal runLiveviewLoop
+   (retry selamanya — live view mulai begitu kamera siap).
+4. runLiveviewLoop per frame: GetObjectInfo(0xFFFFC002,1000ms) HARUS OK
+   → baru GetObject(0xFFFFC002,1800ms); selain itu skip (delay 60ms).
+   Delay/counter/recovery AlphaBooth dipertahankan semua.
+5. getLiveViewFrame (Test PTP): gate D221 15×100ms + sequence yang sama;
+   pesan error kini menampilkan D221 & response code.
+6. ptpResponseCodeName: +0x200F AccessDenied (tidak lagi "Unknown_0x200f").
+7. PLUGIN_VERSION = v1.0.142/ptp-v5.2.0-a7m4-liveview.
+
+Verifikasi lokal: brace/paren balanced; tidak ada referensi liveviewProbeEnabled
+yang tersisa; ioLock reentrant dipakai di semua jalur baru.
+
+Build: tag android-v1.0.142 → GitHub Actions.

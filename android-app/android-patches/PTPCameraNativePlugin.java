@@ -57,13 +57,37 @@ import java.util.Map;
  *   9. Event drain loop: 250ms interrupt reads + 60ms sleep.
  *
  * All credit for the Sony PC Remote protocol logic: AlphaBooth.
+ *
+ * v5.2.0 — A7 IV (ILCE-7M4) LIVE VIEW FIX. Diagnosis: v5.1.0 followed AlphaBooth
+ * exactly (GetObjectInfo/GetObject on handle 0xFFFFC002) but the camera answered
+ * every live-view read with 0x200F AccessDenied → black screen. Root cause
+ * (verified against two independent working implementations — libgphoto2
+ * camlibs/ptp2/library.c camera_capture_preview() case PTP_VENDOR_SONY, and the
+ * expo-sony-camera project's SonyPtpTransport.kt, which both drive A7-series
+ * bodies successfully):
+ *   1. A7-series bodies only serve the live-view pseudo-object once the device
+ *      property 0xD221 (SONY_LiveViewStatus) is NON-ZERO. AlphaBooth never waits
+ *      for it; on the A7 IV the property stays 0 and every GetObject(0xFFFFC002)
+ *      is denied with 0x200F.
+ *   2. ObjectInfo must be refreshed (GetObjectInfo 0x1008) before EVERY
+ *      GetObject (0x1009) of the live-view handle, and GetObject must only be
+ *      issued when ObjectInfo returned OK (0x2001). Repeating GetObject alone
+ *      after AccessDenied stalls the A7 III/IV USB transport.
+ *   3. libgphoto2's Sony init also sets Sony PriorityMode (0xD25A) = 1 after the
+ *      SDIO handshake; expo-sony-camera sets 0xD25A = 1 and 0x5013 = 1
+ *      ("host dial control / still capture select").
+ * v5.2.0 adds exactly those steps:  a D221 readiness gate (poll
+ * SDIO_GetAllExtDevicePropInfo 0x9209 up to 50 × 100 ms), a priming
+ * GetObjectInfo(0xFFFFC002), the 0x9205 property writes above, and the
+ * per-frame ObjectInfo→GetObject sequence. Everything else remains the
+ * AlphaBooth port.
  */
 @CapacitorPlugin(name = "PTPCameraNative")
 public class PTPCameraNativePlugin extends Plugin {
     private static final String TAG = "PTPCameraNative";
     private static final String ACTION_USB_PERMISSION = "com.aray.booth.USB_PERMISSION_PTP";
 
-    private static final String PLUGIN_VERSION = "v1.0.141/ptp-v5.1.0-alphabooth-liveview";
+    private static final String PLUGIN_VERSION = "v1.0.142/ptp-v5.2.0-a7m4-liveview";
 
     // ═════════════════════════════════════════════════════════════════
     // Constants — COPIED EXACTLY from AlphaBooth SonyUsbPtpController
@@ -83,9 +107,16 @@ public class PTPCameraNativePlugin extends Plugin {
     private static final int OP_SONY_GET_ALL_EXT_DEVICE_INFO = 37385; // 0x9209
     private static final int OP_SONY_GET_EXT_DEVICE_INFO = 37378;     // 0x9202
     private static final int OP_SONY_SDIO_CONNECT = 37377;             // 0x9201
+    // v5.2.0 (A7 IV live view): SetExtDevicePropValue + readiness props
+    private static final int OP_SONY_SET_EXT_DEVICE_PROP = 37381;      // 0x9205
+    private static final int PROP_SONY_PRIORITY_MODE = 53850;           // 0xD25A (gphoto2: application)
+    private static final int PROP_SONY_HOST_CONTROL = 20499;           // 0x5013 (expo-sony: still-capture select)
+    private static final int PROP_SONY_LIVE_VIEW_STATUS = 53793;       // 0xD221 (LiveViewStatus)
     private static final int PROP_SONY_SHUTTER_S1 = 53953;             // 0xD2E1
     private static final int PROP_SONY_SHUTTER_S2 = 53954;             // 0xD2E2
+    private static final int RESP_ACCESS_DENIED = 8207;                // 0x200F
     private static final int RESP_DEVICE_BUSY = 8217;                 // 0x2019
+    private static final int RESP_INVALID_OBJECT_HANDLE = 8201;       // 0x2009
     private static final int RESP_OK = 8193;                           // 0x2001
     private static final int RESP_OPERATION_NOT_SUPPORTED = 8197;     // 0x2005
     private static final int RESP_SESSION_ALREADY_OPEN = 8222;        // 0x201E
@@ -115,8 +146,6 @@ public class PTPCameraNativePlugin extends Plugin {
     private int sdioVersion = 0;
     private volatile boolean objectAddedFlag = false;
     private volatile boolean isCapturingPhoto = false;
-    // AlphaBooth startLiveviewPolling: probe disabled after OperationNotSupported
-    private volatile boolean liveviewProbeEnabled = true;
     private volatile boolean liveViewEnabled = false;
     // Event drain thread (AlphaBooth: eventDrainJob)
     private Thread eventDrainThread = null;
@@ -495,7 +524,7 @@ public class PTPCameraNativePlugin extends Plugin {
 
             // Step 8: Sony SDIO handshake — AlphaBooth initSonySdioHandshake
             isSonySdioActive = false;
-            liveviewProbeEnabled = true;
+            lastLiveViewStatus = null;
             String exposureMessage;
             if (device.getVendorId() == SONY_VENDOR_ID) {
                 isSonySdioActive = initSonySdioHandshake();
@@ -1002,22 +1031,39 @@ public class PTPCameraNativePlugin extends Plugin {
             diag("SDIO phase 2: 0x" + Integer.toHexString(r2.responseCode).toUpperCase(Locale.ROOT));
             Thread.sleep(60);
 
-            // GetExtDeviceInfo — AlphaBooth: fixed candidate list [200, 300]
+            // GetExtDeviceInfo — AlphaBooth candidate list [200, 300].
+            // v5.2.0: retry each candidate until the DATA is non-empty (up to 6 × 150ms)
+            // — expo-sony-camera does exactly this ("Sony PTP authentication did not
+            // return protocol information"); an OK-but-empty dataset means the SDIO
+            // layer is not actually exposed yet → live view would get 0x200F.
             boolean extOk = false;
             int[] candidates = { 200, 300 };
             for (int v : candidates) {
-                try {
-                    PtpResult gedi = sendCommandAndReceive(
-                            OP_SONY_GET_EXT_DEVICE_INFO, new int[]{ v }, 2500);
-                    if (gedi.responseCode == RESP_OK) {
-                        sdioVersion = v;
-                        extOk = true;
-                        extResultCode = gedi.responseCode;
+                for (int attempt = 0; attempt < 6 && !extOk; attempt++) {
+                    try {
+                        PtpResult gedi = sendCommandAndReceive(
+                                OP_SONY_GET_EXT_DEVICE_INFO, new int[]{ v }, 2500);
+                        if (gedi.responseCode == RESP_OK
+                                && gedi.data != null && gedi.data.length > 0) {
+                            sdioVersion = v;
+                            extOk = true;
+                            extResultCode = gedi.responseCode;
+                            diag("SDIO GetExtDeviceInfo(0x" + Integer.toHexString(v).toUpperCase(Locale.ROOT)
+                                    + "): OK (" + gedi.data.length + "B)");
+                            break;
+                        }
                         diag("SDIO GetExtDeviceInfo(0x" + Integer.toHexString(v).toUpperCase(Locale.ROOT)
-                                + "): OK (" + (gedi.data != null ? gedi.data.length : 0) + "B)");
-                        break;
+                                + ") attempt " + (attempt + 1) + "/6: 0x"
+                                + Integer.toHexString(gedi.responseCode).toUpperCase(Locale.ROOT)
+                                + " (" + (gedi.data != null ? gedi.data.length : 0) + "B)");
+                        Thread.sleep(150);
+                    } catch (Exception e) {
+                        diag("SDIO GetExtDeviceInfo(0x" + Integer.toHexString(v).toUpperCase(Locale.ROOT)
+                                + ") attempt " + (attempt + 1) + "/6 gagal: " + e.getMessage());
+                        try { Thread.sleep(150); } catch (InterruptedException ie) { break; }
                     }
-                } catch (Exception ignored) {}
+                }
+                if (extOk) break;
             }
             if (!extOk) {
                 diag("SDIO GetExtDeviceInfo tidak OK, lanjut phase 3...");
@@ -1034,9 +1080,24 @@ public class PTPCameraNativePlugin extends Plugin {
                 diag("SDIO GetAllExtDeviceInfo: 0x"
                         + Integer.toHexString(gaedi.responseCode).toUpperCase(Locale.ROOT)
                         + " (" + (gaedi.data != null ? gaedi.data.length : 0) + "B)");
+                // v5.2.0: read the LiveViewStatus property (0xD221) — A7-series only
+                // serves the live-view handle 0xFFFFC002 while this is non-zero.
+                if (gaedi.responseCode == RESP_OK && gaedi.data != null && gaedi.data.length > 0) {
+                    Long d221 = findSonyPropCurrentValue(gaedi.data, PROP_SONY_LIVE_VIEW_STATUS);
+                    lastLiveViewStatus = d221;
+                    diag("SDIO live view status D221="
+                            + (d221 == null ? "tidak ditemukan" : "0x" + Long.toHexString(d221)));
+                }
             } catch (Exception t) {
                 diag("GetAllExtDeviceInfo opsional dilewati: " + t.getMessage());
             }
+
+            // v5.2.0: remote-control preparation (expo-sony-camera prepareStillCapture +
+            // libgphoto2 PriorityMode write — both verified on A7-series bodies):
+            //   SetExtDevicePropValue(0x9205, 0xD25A, INT8 1)   → "application in control"
+            //   SetExtDevicePropValue(0x9205, 0x5013, UINT32 1) → still-capture select
+            // Non-fatal — bodies that reject these still stream live view.
+            prepareSonyRemoteControl();
 
             // Final determination — GetExtDeviceInfo code ∈ {OK, SessionAlreadyOpen}
             if (extOk || extResultCode == RESP_OK || extResultCode == RESP_SESSION_ALREADY_OPEN) {
@@ -1049,6 +1110,190 @@ public class PTPCameraNativePlugin extends Plugin {
             diag("Handshake SDIO gagal: " + e.getMessage());
             return false;
         }
+    }
+
+    // ═════════════════════════════════════════════════════════════════
+    // v5.2.0: Sony SDIO_GetAllExtDevicePropInfo (0x9209) dataset parser
+    // + live view readiness gate (A7-series fix)
+    // ═════════════════════════════════════════════════════════════════
+
+    // Last observed 0xD221 LiveViewStatus (null = not yet read / not present)
+    private volatile Long lastLiveViewStatus = null;
+
+    /**
+     * Sony SDIExtDevicePropInfo dataset layout (from Sony's PTP extension, ported
+     * 1:1 from expo-sony-camera SonyPtpProperties.kt):
+     *   UINT64 numElements, then per element:
+     *     UINT16 propCode, UINT16 dataType, UINT8 getSet, UINT8 isEnabled,
+     *     value(default; dataType-sized), value(current; dataType-sized),
+     *     UINT8 formFlag [0=none, 1=range(min/max/step), 2=enum(2 × (u16 count + values))]
+     * Returns the CURRENT value of propCode as Long, or null when absent /
+     * non-scalar / dataset truncated before that record.
+     */
+    private Long findSonyPropCurrentValue(byte[] data, int propCode) {
+        try {
+            ByteBuffer bb = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
+            if (data.length < 8) return null;
+            long count = bb.getLong();
+            if (count < 0 || count > 4096) count = Math.min(count < 0 ? 0 : count, 4096);
+            for (long i = 0; i < count && bb.remaining() > 4; i++) {
+                int code = bb.getShort() & 0xFFFF;
+                int dataType = bb.getShort() & 0xFFFF;
+                bb.get();  // getSet
+                bb.get();  // isEnabled
+                Long defaultValue = readSonyPropValue(bb, dataType);
+                Long currentValue = readSonyPropValue(bb, dataType);
+                skipSonyPropForm(bb, dataType);
+                if (code == propCode) return currentValue;
+                if (defaultValue == null || currentValue == null) {
+                    // record parse desynced — stop rather than misreport
+                    return null;
+                }
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    /** Reads one dataType-sized value; returns scalar as Long (null for strings/arrays). */
+    private Long readSonyPropValue(ByteBuffer bb, int dataType) {
+        try {
+            if ((dataType & 0x4000) != 0) {           // ARRAY of (dataType & ~0x4000)
+                if (bb.remaining() < 4) return null;
+                long n = bb.getInt() & 0xFFFFFFFFL;
+                if (n < 0 || n > 65536) return null;
+                for (long i = 0; i < n; i++) readSonyPropValue(bb, dataType & ~0x4000);
+                return null;
+            }
+            switch (dataType) {
+                case 0x0001: case 0x0002: return (long) (bb.get() & 0xFF);        // INT8/UINT8
+                case 0x0003: case 0x0004: return (long) (bb.getShort() & 0xFFFF);  // INT16/UINT16
+                case 0x0005: case 0x0006: return (long) (bb.getInt() & 0xFFFFFFFFL); // INT32/UINT32
+                case 0x0007: case 0x0008: return bb.getLong();                     // INT64/UINT64
+                case 0x0009: case 0x000A: {                                         // INT128/UINT128
+                    if (bb.remaining() < 16) return null;
+                    bb.position(bb.position() + 16);
+                    return null;
+                }
+                case 0xFFFF: {                                                        // STR
+                    int n = bb.get() & 0xFF;
+                    if (bb.remaining() < n * 2) return null;
+                    bb.position(bb.position() + n * 2);
+                    return null;
+                }
+                default: return null;                                                 // unknown → desync
+            }
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Skips the form section that follows the two values in each record. */
+    private void skipSonyPropForm(ByteBuffer bb, int dataType) {
+        try {
+            int formFlag = bb.get() & 0xFF;
+            if (formFlag == 0x01) {                  // range: min, max, step
+                readSonyPropValue(bb, dataType);
+                readSonyPropValue(bb, dataType);
+                readSonyPropValue(bb, dataType);
+            } else if (formFlag == 0x02) {           // enumeration: 2 lists
+                for (int list = 0; list < 2; list++) {
+                    if (bb.remaining() < 2) return;
+                    int n = bb.getShort() & 0xFFFF;
+                    if (n > 65536) return;
+                    for (int i = 0; i < n; i++) readSonyPropValue(bb, dataType);
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    /**
+     * v5.2.0 — remote-control preparation, called right after the SDIO handshake.
+     * expo-sony-camera prepareStillCapture(): SetExtDevicePropValue(0xD25A, INT8 1)
+     * + SetExtDevicePropValue(0x5013, UINT32 1); libgphoto2 writes 0xD25A = 1 too.
+     * Non-fatal by design (both references wrap these in runCatching/LOG_ON_PTP_E).
+     */
+    private void prepareSonyRemoteControl() {
+        synchronized (ioLock) {
+            try {
+                sendCommandWithData(OP_SONY_SET_EXT_DEVICE_PROP,
+                        new int[]{ PROP_SONY_PRIORITY_MODE }, new byte[]{ 1 });
+                diag("Sony PriorityMode(0xD25A)=1: 0x" + Integer.toHexString(lastPtpResponseCode).toUpperCase(Locale.ROOT));
+            } catch (Exception e) {
+                diag("Sony PriorityMode(0xD25A) opsional ditolak: " + e.getMessage());
+            }
+            try {
+                byte[] le32 = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(1).array();
+                sendCommandWithData(OP_SONY_SET_EXT_DEVICE_PROP,
+                        new int[]{ PROP_SONY_HOST_CONTROL }, le32);
+                diag("Sony host-control(0x5013)=1: 0x" + Integer.toHexString(lastPtpResponseCode).toUpperCase(Locale.ROOT));
+            } catch (Exception e) {
+                diag("Sony host-control(0x5013) opsional ditolak: " + e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * v5.2.0 — live view readiness gate (THE A7 IV fix).
+     * expo-sony-camera SonyPtpTransport.prepareLiveView(), 1:1:
+     *   repeat(maxAttempts) {
+     *     props = SDIO_GetAllExtDevicePropInfo(0x9209)          [100ms apart]
+     *     d221 = LiveViewStatus property (0xD221)
+     *     if (d221 != 0) { GetObjectInfo(0xFFFFC002) once ("prime") → return true }
+     *   }
+     * On A7-series bodies GetObject(0xFFFFC002) is AccessDenied (0x200F) for as
+     * long as D221 is 0 — that is exactly the black-screen bug of v5.1.x.
+     */
+    private boolean prepareSonyLiveView(int maxAttempts) {
+        Long lastLogged = null;
+        boolean firstLogged = false;
+        for (int attempt = 0; attempt < maxAttempts; attempt++) {
+            if (!sessionOpen || connection == null) return false;
+            if (isCapturingPhoto) {
+                try { Thread.sleep(80); } catch (InterruptedException e) { return false; }
+                continue;
+            }
+            Long d221 = null;
+            try {
+                synchronized (ioLock) {
+                    if (!isCapturingPhoto && sessionOpen && connection != null) {
+                        PtpResult all = sendCommandAndReceive(
+                                OP_SONY_GET_ALL_EXT_DEVICE_INFO, new int[0], 3000);
+                        if (all.responseCode == RESP_OK && all.data != null && all.data.length > 0) {
+                            d221 = findSonyPropCurrentValue(all.data, PROP_SONY_LIVE_VIEW_STATUS);
+                        } else {
+                            diag("menunggu live view (D221) percobaan " + (attempt + 1)
+                                    + ": 0x" + Integer.toHexString(all.responseCode).toUpperCase(Locale.ROOT));
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                diag("menunggu live view (D221) percobaan " + (attempt + 1) + " gagal: " + e.getMessage());
+            }
+            lastLiveViewStatus = d221;
+            if (d221 != null && d221 != 0) {
+                // D221 non-zero → prime the live-view handle once (expo-sony exact)
+                try {
+                    synchronized (ioLock) {
+                        sendCommandAndReceive(OP_GET_OBJECT_INFO,
+                                new int[]{ HANDLE_SONY_LIVEVIEW }, 1000);
+                    }
+                } catch (Exception e) {
+                    diag("live view prime gagal: " + e.getMessage());
+                }
+                diag("Sony live view siap — D221=0x" + Long.toHexString(d221));
+                return true;
+            }
+            if (!firstLogged || (d221 == null ? -1L : d221) != (lastLogged == null ? -1L : lastLogged)
+                    || attempt % 10 == 9) {
+                firstLogged = true;
+                diag("Sony live view status D221="
+                        + (d221 == null ? "belum tersedia" : "0x" + Long.toHexString(d221))
+                        + " (percobaan " + (attempt + 1) + "/" + maxAttempts + ")");
+                lastLogged = d221;
+            }
+            try { Thread.sleep(100); } catch (InterruptedException e) { return false; }
+        }
+        return false;
     }
 
     // ═════════════════════════════════════════════════════════════════
@@ -1342,26 +1587,22 @@ public class PTPCameraNativePlugin extends Plugin {
                         call.resolve(ret);
                         return;
                     }
-                    // AlphaBooth probe — exception/0x2005/missing → probe off (exact)
-                    if (liveviewProbeEnabled) {
-                        PtpResult probe = null;
+                    // v5.2.0 (A7-series fix): short D221 readiness gate (1.5s), then the
+                    // per-frame sequence — GetObjectInfo(0xFFFFC002) must return OK
+                    // before GetObject is issued (expo-sony-camera getLiveViewJpeg).
+                    // (ioLock is reentrant — prepareSonyLiveView re-enters it safely.)
+                    boolean ready = prepareSonyLiveView(15);
+                    if (ready) {
                         try {
-                            probe = sendCommandAndReceive(OP_GET_OBJECT_INFO,
+                            PtpResult info = sendCommandAndReceive(OP_GET_OBJECT_INFO,
                                     new int[]{ HANDLE_SONY_LIVEVIEW }, 1000);
+                            if (info.responseCode == RESP_OK) {
+                                r = sendCommandAndReceive(OP_GET_OBJECT,
+                                        new int[]{ HANDLE_SONY_LIVEVIEW }, 1800);
+                            }
                         } catch (Exception e) {
-                            probe = null;
+                            r = null;
                         }
-                        if (probe == null || probe.responseCode == RESP_OPERATION_NOT_SUPPORTED) {
-                            liveviewProbeEnabled = false;
-                            diag("Live view probe: tidak tersedia — probe dimatikan");
-                        }
-                    }
-                    // Frame fetch — GetObject(0xFFFFC002, 1800ms)
-                    try {
-                        r = sendCommandAndReceive(OP_GET_OBJECT,
-                                new int[]{ HANDLE_SONY_LIVEVIEW }, 1800);
-                    } catch (Exception e) {
-                        r = null;
                     }
                 }
             } else if (vendorId == 1193) {       // Canon
@@ -1386,7 +1627,13 @@ public class PTPCameraNativePlugin extends Plugin {
                 ret.put("ok", false);
                 ret.put("supported", true);
                 ret.put("enabled", false);
-                ret.put("message", "Live view belum aktif — mode foto-only. Tekan tombol capture untuk foto full-res dari DSLR.");
+                String d221msg = (lastLiveViewStatus == null)
+                        ? "D221 belum terbaca"
+                        : (lastLiveViewStatus == 0 ? "D221=0" : "D221=0x" + Long.toHexString(lastLiveViewStatus));
+                ret.put("message", "Live view belum aktif (" + d221msg
+                        + ", respons 0x" + Integer.toHexString(lastPtpResponseCode).toUpperCase(Locale.ROOT)
+                        + ") — kamera belum siap. Pastikan USB = PC Remote, layar kamera aktif, "
+                        + "mode Foto (bukan Playback). Tombol capture tetap berfungsi untuk foto full-res.");
                 call.resolve(ret);
                 return;
             }
@@ -1416,23 +1663,27 @@ public class PTPCameraNativePlugin extends Plugin {
     }
 
     // ═════════════════════════════════════════════════════════════════
-    // v5.1.0: Native live view loop — 1:1 port of AlphaBooth
-    // SonyUsbPtpController.startLiveviewPolling (bytecode-audited):
+    // Native live view loop — v5.2.0
+    // AlphaBooth startLiveviewPolling structure (bytecode-audited delays
+    // 80/60/110/70/250/50/25ms, error counters 5/20/15, clear-halt recovery)
+    // PLUS the A7-series readiness steps from the two verified working
+    // implementations (libgphoto2 camera_capture_preview / expo-sony-camera):
     //
-    //   while (streaming):
+    //   1. prepareSonyLiveView(): poll 0x9209 until D221 LiveViewStatus != 0
+    //      (50 × 100 ms), then ONE priming GetObjectInfo(0xFFFFC002).
+    //      Retried forever — live view starts as soon as the camera allows.
+    //   2. Per frame: GetObjectInfo(0xFFFFC002, 1000ms) MUST return OK before
+    //      GetObject(0xFFFFC002, 1800ms) is issued (per expo-sony comment:
+    //      "Sony requires ObjectInfo to be refreshed before each read of its
+    //      virtual live-view handle. Repeating GetObject alone after
+    //      AccessDenied can stall the A7 III USB transport").
+    //   3. while (streaming):
     //     if !active → exit
     //     if isCapturingPhoto → delay(80) → continue
-    //     ioMutex.lock:
-    //       if !isCapturingPhoto:
-    //         if probeEnabled: GetObjectInfo(0xFFFFC002,1000)
-    //            → probe==null || code==0x2005 → probeEnabled=false
-    //         GetObject(0xFFFFC002,1800)   [exception → null]
     //     if result==null → delay(60) → continue
     //     if code==0x2019 (Device_Busy) → delay(110) → continue
-    //     if code!=OK → errCounter++
-    //        (errCounter==5 || %20==0 → log "Live View respons 0x…")
-    //        errCounter>=15 → clearEndpointHalt(epIn) + delay(250)
-    //        else → delay(70)
+    //     if code!=OK → errCounter++ (log at 5 / %20; ≥15 → clearEndpointHalt
+    //        + delay(250); else delay(70))
     //     data empty → same error path
     //     jpeg=extractEmbeddedJpeg(data) → null/empty → missCounter++
     //        (==5 || %25==0 → log "Frame diterima (…B) namun marker JPEG…") → delay(50)
@@ -1466,7 +1717,6 @@ public class PTPCameraNativePlugin extends Plugin {
             return;
         }
         liveviewRunning = true;
-        liveviewProbeEnabled = true;   // probeRef starts true per AlphaBooth loop start
         liveviewThread = new Thread(this::runLiveviewLoop, "ptp-liveview");
         liveviewThread.setDaemon(true);
         liveviewThread.start();
@@ -1495,7 +1745,9 @@ public class PTPCameraNativePlugin extends Plugin {
         int frames = 0;
         int errCounter = 0;
         int jpegMissCounter = 0;
-        notifyLiveViewStatus("Meminta frame Live View dari Sony A7...");
+        // v5.2.0: live view readiness (D221 != 0) achieved?
+        boolean prepared = false;
+        notifyLiveViewStatus("Menunggu kamera siap untuk Live View (D221)...");
 
         while (liveviewRunning && sessionOpen && connection != null
                 && !Thread.currentThread().isInterrupted()) {
@@ -1506,30 +1758,48 @@ public class PTPCameraNativePlugin extends Plugin {
                     continue;
                 }
 
+                // v5.2.0 (A7-series fix): wait for D221 LiveViewStatus != 0 before any
+                // live-view read. expo-sony-camera prepareLiveView(): up to 50 polls
+                // × 100 ms; retried forever, so live view starts as soon as the
+                // camera is ready (user switches USB mode / wakes the screen).
+                if (!prepared) {
+                    prepared = prepareSonyLiveView(50);
+                    if (!prepared) {
+                        notifyLiveViewStatus(
+                                "Live view menunggu kamera (D221=0) — pastikan USB = PC Remote "
+                                        + "& layar kamera aktif, mode Foto (bukan Playback).");
+                        Thread.sleep(500);
+                        continue;
+                    }
+                    notifyLiveViewStatus("Meminta frame Live View dari Sony A7...");
+                }
+
                 PtpResult r = null;
                 synchronized (ioLock) {
                     if (!isCapturingPhoto && sessionOpen && connection != null) {
-                        // AlphaBooth probe — exception/0x2005/null → probe off (exact)
-                        if (liveviewProbeEnabled) {
-                            PtpResult probe = null;
-                            try {
-                                probe = sendCommandAndReceive(OP_GET_OBJECT_INFO,
-                                        new int[]{ HANDLE_SONY_LIVEVIEW }, 1000);
-                            } catch (Exception e) {
-                                probe = null;
-                            }
-                            if (probe == null || probe.responseCode == RESP_OPERATION_NOT_SUPPORTED) {
-                                liveviewProbeEnabled = false;
-                                diag("Live view probe: tidak tersedia — probe dimatikan");
-                            }
-                        }
-                        // Frame fetch — GetObject(0xFFFFC002, 1800ms)
+                        // v5.2.0 (A7-series, expo-sony-camera + gphoto2): ObjectInfo must
+                        // be refreshed (GetObjectInfo 0x1008) before EVERY GetObject
+                        // (0x1009) of the live-view handle, and GetObject is only issued
+                        // when ObjectInfo returned OK. Repeating GetObject alone after
+                        // AccessDenied stalls the A7 III/IV USB transport.
+                        PtpResult info = null;
                         try {
-                            r = sendCommandAndReceive(OP_GET_OBJECT,
-                                    new int[]{ HANDLE_SONY_LIVEVIEW }, 1800);
+                            info = sendCommandAndReceive(OP_GET_OBJECT_INFO,
+                                    new int[]{ HANDLE_SONY_LIVEVIEW }, 1000);
                         } catch (Exception e) {
-                            r = null;
+                            info = null;
                         }
+                        if (info != null && info.responseCode == RESP_OK) {
+                            // Frame fetch — GetObject(0xFFFFC002, 1800ms)
+                            try {
+                                r = sendCommandAndReceive(OP_GET_OBJECT,
+                                        new int[]{ HANDLE_SONY_LIVEVIEW }, 1800);
+                            } catch (Exception e) {
+                                r = null;
+                            }
+                        }
+                        // info != OK (0x2009 / 0x2019 / 0x200F / timeout) → r stays null
+                        // → AlphaBooth path below: delay(60) and retry next cycle.
                     }
                 }
 
@@ -1755,6 +2025,7 @@ public class PTPCameraNativePlugin extends Plugin {
             case 0x2006: return "ParameterNotSupported";
             case 0x2009: return "InvalidObjectHandle";
             case 0x200A: return "StoreNotAvailable";
+            case 0x200F: return "AccessDenied";
             case 0x2019: return "DeviceBusy";
             case 0x201E: return "SessionAlreadyOpen";
             case 0xA001: return "VendorExtensionNotSupported";
@@ -1952,7 +2223,7 @@ public class PTPCameraNativePlugin extends Plugin {
             try { if (connection != null) connection.close(); } catch (Exception ignored) {}
             sessionOpen = false;
             liveViewEnabled = false;
-            liveviewProbeEnabled = true;
+            lastLiveViewStatus = null;
             connection = null;
             ptpInterface = null;
             endpointIn = null;
