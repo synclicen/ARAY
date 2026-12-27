@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,9 +58,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.camera.SonyConnectionState
@@ -66,6 +70,7 @@ import com.example.data.model.AraySettings
 import com.example.data.model.QualityPreset
 import com.example.data.model.formatBytes
 import com.example.domain.ArayFilters
+import com.example.domain.ArayTemplates
 import com.example.domain.ArayVideoTemplates
 import com.example.ui.components.ArayBadge
 import com.example.ui.components.ArayBadgeVariant
@@ -108,6 +113,9 @@ fun SettingsScreen(
     var showSonyLogs by remember { mutableStateOf(false) }
     var wifiHostInput by remember(settings.sonyWifiHost) { mutableStateOf(settings.sonyWifiHost) }
     var wifiPortInput by remember(settings.sonyWifiPort) { mutableStateOf(settings.sonyWifiPort.toString()) }
+    var kioskPasswordInput by remember(settings.boothFullscreenPassword) { mutableStateOf(settings.boothFullscreenPassword) }
+    var qrLinkInput by remember(settings.shareQrLink) { mutableStateOf(settings.shareQrLink) }
+    var palmSensitivityDraft by remember(settings.palmTriggerSensitivity) { mutableStateOf(settings.palmTriggerSensitivity) }
 
     val activeQuality = QualityPreset.fromKey(settings.photoQuality)
     val guest5000Est = when (settings.photoQuality) {
@@ -439,37 +447,166 @@ fun SettingsScreen(
                     }
                 }
 
-                AraySettingRow(icon = Icons.Default.CameraAlt, label = "Default Shot Count", hint = "${settings.boothShotCount} photos per strip") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                // Stacked layout so 1,2,3,4,6 buttons never squeeze the label vertically
+                val activeTemplate = remember(settings.selectedTemplateId) {
+                    ArayTemplates.findById(settings.selectedTemplateId)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(PurpleHaze500.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CameraAlt,
+                                contentDescription = null,
+                                tint = PurpleHaze300,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Default Shot Count", color = Silver100, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "${settings.boothShotCount} photos per strip" +
+                                    (activeTemplate?.let { " · ${it.name}" } ?: ""),
+                                color = Silver500,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         listOf(1, 2, 3, 4, 6).forEach { count ->
                             val active = settings.boothShotCount == count
                             Surface(
-                                onClick = { viewModel.updateSettings { it.copy(boothShotCount = count) } },
-                                shape = RoundedCornerShape(8.dp),
+                                onClick = {
+                                    val matchingTemplateId = when (count) {
+                                        1 -> "single-photo"
+                                        2 -> "duo-vertical"
+                                        3 -> "silver-triple"
+                                        4 -> "classic-strip-4"
+                                        6 -> "six-grid"
+                                        else -> settings.selectedTemplateId
+                                    }
+                                    viewModel.updateSettings {
+                                        it.copy(
+                                            boothShotCount = count,
+                                            selectedTemplateId = matchingTemplateId
+                                        )
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
                                 color = if (active) PurpleHaze500 else SurfaceElevated,
-                                modifier = Modifier.size(48.dp)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("settings_shot_count_$count")
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Text("$count", color = if (active) Color.White else Silver300, style = MaterialTheme.typography.labelLarge)
+                                    Text(
+                                        "$count",
+                                        color = if (active) Color.White else Silver300,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                    )
                                 }
                             }
                         }
                     }
                 }
 
-                AraySettingRow(icon = Icons.Default.AspectRatio, label = "Photo Aspect Ratio") {
-                    val ratios = listOf("9:16", "1:1", "4:3", "16:9")
-                    Surface(
-                        onClick = {
-                            val next = ratios[(ratios.indexOf(settings.aspectRatio) + 1) % ratios.size]
-                            viewModel.updateSettings { it.copy(aspectRatio = next) }
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        color = SurfaceElevated,
-                        modifier = Modifier.height(48.dp)
+                // Stacked Photo Aspect Ratio selector so every ratio is directly visible & tappable
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Box(modifier = Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
-                            Text(settings.aspectRatio, color = Silver100, style = MaterialTheme.typography.labelLarge)
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(PurpleHaze500.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AspectRatio,
+                                contentDescription = null,
+                                tint = PurpleHaze300,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Photo Aspect Ratio", color = Silver100, style = MaterialTheme.typography.titleMedium)
+                            Text("Active: ${settings.aspectRatio} (live preview & output)", color = Silver500, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf("9:16", "1:1", "4:3", "16:9").forEach { ratio ->
+                            val active = settings.aspectRatio == ratio
+                            Surface(
+                                onClick = { viewModel.updateSettings { it.copy(aspectRatio = ratio) } },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (active) PurpleHaze500 else SurfaceElevated,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("settings_photo_ratio_${ratio.replace(":", "x")}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        ratio,
+                                        color = if (active) Color.White else Silver300,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Photo Fit Mode (Fit vs Fill) for template slots
+                AraySettingRow(
+                    icon = Icons.Default.AspectRatio,
+                    label = "Photo Fit Mode",
+                    hint = if (settings.photoFitMode == "fill") "Template slot: crop to fill" else "Template slot: fit entire photo"
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("fit" to "Fit", "fill" to "Fill").forEach { (key, label) ->
+                            val active = settings.photoFitMode == key
+                            Surface(
+                                onClick = { viewModel.updateSettings { it.copy(photoFitMode = key) } },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (active) PurpleHaze500 else SurfaceElevated,
+                                modifier = Modifier.height(48.dp).testTag("settings_photo_fit_$key")
+                            ) {
+                                Box(modifier = Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+                                    Text(label, color = if (active) Color.White else Silver300, style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
                         }
                     }
                 }
@@ -480,10 +617,16 @@ fun SettingsScreen(
                             onClick = { showFilterMenu = true },
                             shape = RoundedCornerShape(10.dp),
                             color = SurfaceElevated,
-                            modifier = Modifier.height(48.dp)
+                            modifier = Modifier.height(48.dp).widthIn(min = 84.dp, max = 148.dp)
                         ) {
                             Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                                Text(ArayFilters.findById(settings.cameraEffect).name, color = Silver100, style = MaterialTheme.typography.labelMedium)
+                                Text(
+                                    ArayFilters.findById(settings.cameraEffect).name,
+                                    color = Silver100,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                         DropdownMenu(expanded = showFilterMenu, onDismissRequest = { showFilterMenu = false }) {
@@ -526,10 +669,16 @@ fun SettingsScreen(
                             onClick = { showVideoTemplateMenu = true },
                             shape = RoundedCornerShape(10.dp),
                             color = SurfaceElevated,
-                            modifier = Modifier.height(48.dp)
+                            modifier = Modifier.height(48.dp).widthIn(min = 84.dp, max = 148.dp)
                         ) {
                             Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                                Text(activeVid.name.take(16), color = Gold300, style = MaterialTheme.typography.labelMedium)
+                                Text(
+                                    activeVid.name,
+                                    color = Gold300,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                         DropdownMenu(expanded = showVideoTemplateMenu, onDismissRequest = { showVideoTemplateMenu = false }) {
@@ -546,19 +695,60 @@ fun SettingsScreen(
                     }
                 }
 
-                AraySettingRow(icon = Icons.Default.AspectRatio, label = "Video Aspect Ratio") {
-                    val ratios = listOf("9:16", "1:1", "4:3", "16:9")
-                    Surface(
-                        onClick = {
-                            val next = ratios[(ratios.indexOf(settings.aspectRatioVideo) + 1) % ratios.size]
-                            viewModel.updateSettings { it.copy(aspectRatioVideo = next) }
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        color = SurfaceElevated,
-                        modifier = Modifier.height(48.dp)
+                // Stacked Video Aspect Ratio selector
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Box(modifier = Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
-                            Text(settings.aspectRatioVideo, color = Silver100, style = MaterialTheme.typography.labelLarge)
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(PurpleHaze500.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AspectRatio,
+                                contentDescription = null,
+                                tint = PurpleHaze300,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Video Aspect Ratio", color = Silver100, style = MaterialTheme.typography.titleMedium)
+                            Text("Active: ${settings.aspectRatioVideo}", color = Silver500, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf("9:16", "1:1", "4:3", "16:9").forEach { ratio ->
+                            val active = settings.aspectRatioVideo == ratio
+                            Surface(
+                                onClick = { viewModel.updateSettings { it.copy(aspectRatioVideo = ratio) } },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (active) PurpleHaze500 else SurfaceElevated,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("settings_video_ratio_${ratio.replace(":", "x")}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        ratio,
+                                        color = if (active) Color.White else Silver300,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -569,10 +759,16 @@ fun SettingsScreen(
                             onClick = { showVideoFilterMenu = true },
                             shape = RoundedCornerShape(10.dp),
                             color = SurfaceElevated,
-                            modifier = Modifier.height(48.dp)
+                            modifier = Modifier.height(48.dp).widthIn(min = 84.dp, max = 148.dp)
                         ) {
                             Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                                Text(ArayFilters.findById(settings.cameraEffectVideo).name, color = Silver100, style = MaterialTheme.typography.labelMedium)
+                                Text(
+                                    ArayFilters.findById(settings.cameraEffectVideo).name,
+                                    color = Silver100,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                         DropdownMenu(expanded = showVideoFilterMenu, onDismissRequest = { showVideoFilterMenu = false }) {
@@ -615,7 +811,11 @@ fun SettingsScreen(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                AraySettingRow(icon = Icons.Default.Timer, label = "Countdown Timer", hint = "${settings.boothCountdownSeconds}s before shutter") {
+                AraySettingRow(
+                    icon = Icons.Default.Timer,
+                    label = "Countdown Timer",
+                    hint = if (settings.boothCountdownSeconds > 0) "${settings.boothCountdownSeconds}s before shutter" else "Instant capture (no countdown)"
+                ) {
                     val opts = listOf(0, 3, 5, 7, 10)
                     Surface(
                         onClick = {
@@ -624,10 +824,14 @@ fun SettingsScreen(
                         },
                         shape = RoundedCornerShape(10.dp),
                         color = SurfaceElevated,
-                        modifier = Modifier.height(48.dp)
+                        modifier = Modifier.height(48.dp).testTag("settings_countdown_button")
                     ) {
                         Box(modifier = Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
-                            Text("${settings.boothCountdownSeconds}s", color = Gold300, style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                if (settings.boothCountdownSeconds > 0) "${settings.boothCountdownSeconds}s" else "Off",
+                                color = Gold300,
+                                style = MaterialTheme.typography.labelLarge
+                            )
                         }
                     }
                 }
@@ -640,13 +844,17 @@ fun SettingsScreen(
                 }
                 if (settings.palmTrigger) {
                     Slider(
-                        value = settings.palmTriggerSensitivity,
-                        onValueChange = { v -> viewModel.updateSettings { it.copy(palmTriggerSensitivity = v) } },
+                        value = palmSensitivityDraft,
+                        onValueChange = { palmSensitivityDraft = it },
+                        onValueChangeFinished = {
+                            val finalValue = palmSensitivityDraft
+                            viewModel.updateSettings { it.copy(palmTriggerSensitivity = finalValue) }
+                        },
                         valueRange = 0.2f..1f,
                         colors = SliderDefaults.colors(thumbColor = Gold400, activeTrackColor = PurpleHaze500)
                     )
                     Text(
-                        text = "Sensitivity: ${(settings.palmTriggerSensitivity * 100).toInt()}% (higher = easier trigger)",
+                        text = "Sensitivity: ${(palmSensitivityDraft * 100).toInt()}% (higher = easier trigger)",
                         color = Silver400,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(bottom = 6.dp)
@@ -682,8 +890,11 @@ fun SettingsScreen(
 
                 Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
-                    value = settings.boothFullscreenPassword,
-                    onValueChange = { pw -> viewModel.updateSettings { it.copy(boothFullscreenPassword = pw) } },
+                    value = kioskPasswordInput,
+                    onValueChange = { pw ->
+                        kioskPasswordInput = pw
+                        viewModel.updateSettings { it.copy(boothFullscreenPassword = pw) }
+                    },
                     label = { Text("Kiosk Exit Password") },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
@@ -703,8 +914,11 @@ fun SettingsScreen(
                 }
                 if (settings.shareQrEnabled) {
                     OutlinedTextField(
-                        value = settings.shareQrLink,
-                        onValueChange = { link -> viewModel.updateSettings { it.copy(shareQrLink = link) } },
+                        value = qrLinkInput,
+                        onValueChange = { link ->
+                            qrLinkInput = link
+                            viewModel.updateSettings { it.copy(shareQrLink = link) }
+                        },
                         label = { Text("Share QR Gallery URL") },
                         placeholder = { Text("https://drive.google.com/...") },
                         singleLine = true,

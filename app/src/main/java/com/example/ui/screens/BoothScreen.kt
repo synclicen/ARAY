@@ -4,19 +4,20 @@ import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.os.Build
 import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.Quality
@@ -38,6 +39,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -53,7 +55,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
@@ -96,6 +97,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorMatrix
@@ -105,6 +107,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -163,13 +166,21 @@ fun BoothScreen(
     onRequestExitKiosk: () -> Unit
 ) {
     val context = LocalContext.current
+    val hostView = LocalView.current
     val activity = context as? Activity
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val customTemplates by viewModel.customTemplates.collectAsStateWithLifecycle()
     val activeEvent by viewModel.activeEvent.collectAsStateWithLifecycle()
+    val storageInfo by viewModel.storageInfo.collectAsStateWithLifecycle()
     val sonyState by viewModel.sonyConnectionState.collectAsStateWithLifecycle()
     val sonyLiveFrame by viewModel.sonyLiveViewFrame.collectAsStateWithLifecycle()
+
+    DisposableEffect(hostView) {
+        val previous = hostView.keepScreenOn
+        hostView.keepScreenOn = true
+        onDispose { hostView.keepScreenOn = previous }
+    }
 
     val initialMode = when (settings.boothMode) {
         "video" -> "video"
@@ -188,12 +199,15 @@ fun BoothScreen(
     }
     var isFrontCamera by remember(settings.cameraFacing) { mutableStateOf(settings.cameraFacing == "user") }
     var mirrorPreview by remember(settings.cameraMirror) { mutableStateOf(settings.cameraMirror) }
-    var selectedFilterId by remember(mode, settings.cameraEffect, settings.cameraEffectVideo) {
-        mutableStateOf(if (mode == "video") settings.cameraEffectVideo else settings.cameraEffect)
+    val selectedFilterId = if (mode == "video") settings.cameraEffectVideo else settings.cameraEffect
+    val selectedRatio = if (mode == "video") settings.aspectRatioVideo else settings.aspectRatio
+    val previewRatioFloat = when (selectedRatio) {
+        "1:1" -> 1f
+        "4:3" -> 4f / 3f
+        "16:9" -> 16f / 9f
+        else -> 9f / 16f
     }
-    var selectedRatio by remember(mode, settings.aspectRatio, settings.aspectRatioVideo) {
-        mutableStateOf(if (mode == "video") settings.aspectRatioVideo else settings.aspectRatio)
-    }
+    val cameraAspectKey = if (selectedRatio == "4:3" || selectedRatio == "1:1") "4:3" else "16:9"
     var countdownSeconds by remember(settings.boothCountdownSeconds) {
         mutableIntStateOf(settings.boothCountdownSeconds)
     }
@@ -268,36 +282,6 @@ fun BoothScreen(
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
 
-    // Fallback photo picker when no camera is available or for testing
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val bmp = runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
-                }.getOrNull()
-                if (bmp != null) {
-                    val filtered = ArayFilters.applyToBitmap(bmp, selectedFilterId)
-                    capturedShots.add(filtered)
-                    if (capturedShots.size >= requiredShots) {
-                        isSaving = true
-                        val preset = QualityPreset.fromKey(settings.photoQuality)
-                        val result = viewModel.saveBoothComposite(
-                            shots = capturedShots.toList(),
-                            templateId = settings.selectedTemplateId,
-                            aspectRatio = selectedRatio,
-                            fitMode = settings.photoFitMode,
-                            jpegQuality = preset.jpegQuality
-                        )
-                        compositeResult = result
-                        isSaving = false
-                    }
-                }
-            }
-        }
-    }
-
     LaunchedEffect(Unit) {
         if (!hasCameraPermission) {
             permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
@@ -342,8 +326,8 @@ fun BoothScreen(
         }
     }
 
-    // Bind CameraX (for built-in camera or video recording), with optional ImageAnalysis for Palm Trigger
-    LaunchedEffect(hasCameraPermission, isFrontCamera, mode, isSonyMode, settings.palmTrigger) {
+    // Bind CameraX (for built-in camera or video recording), with matching aspect ratio & optional Palm Trigger
+    LaunchedEffect(hasCameraPermission, isFrontCamera, mode, isSonyMode, settings.palmTrigger, cameraAspectKey) {
         if (isSonyMode || !hasCameraPermission) return@LaunchedEffect
         val providerFuture = ProcessCameraProvider.getInstance(context)
         providerFuture.addListener({
@@ -351,9 +335,26 @@ fun BoothScreen(
                 val cameraProvider = providerFuture.get()
                 cameraProvider.unbindAll()
 
-                val preview = Preview.Builder().build().also {
-                    it.setSurfaceProvider(previewView.surfaceProvider)
+                val aspectStrategy = if (cameraAspectKey == "4:3") {
+                    AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+                } else {
+                    AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
                 }
+                val aspectRatioInt = if (cameraAspectKey == "4:3") {
+                    AspectRatio.RATIO_4_3
+                } else {
+                    AspectRatio.RATIO_16_9
+                }
+                val resolutionSelector = ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(aspectStrategy)
+                    .build()
+
+                val preview = Preview.Builder()
+                    .setResolutionSelector(resolutionSelector)
+                    .build()
+                    .also {
+                        it.setSurfaceProvider(previewView.surfaceProvider)
+                    }
                 val selector = if (isFrontCamera && cameraProvider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) {
                     CameraSelector.DEFAULT_FRONT_CAMERA
                 } else if (cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
@@ -386,38 +387,59 @@ fun BoothScreen(
                 if (mode == "video") {
                     val recorder = Recorder.Builder()
                         .setQualitySelector(QualitySelector.from(Quality.HD))
+                        .setAspectRatio(aspectRatioInt)
                         .build()
                     val vc = VideoCapture.withOutput(recorder)
                     videoCapture = vc
                     imageCapture = null
-                    if (palmAnalysis != null) {
-                        val boundWithAnalysis = runCatching {
-                            cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, vc, palmAnalysis)
-                        }.isSuccess
-                        if (!boundWithAnalysis) {
-                            cameraProvider.unbindAll()
-                            cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, vc)
-                        }
-                    } else {
+                    val bound = (palmAnalysis != null && runCatching {
+                        cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, vc, palmAnalysis)
+                    }.isSuccess) || runCatching {
+                        cameraProvider.unbindAll()
                         cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, vc)
+                    }.isSuccess
+                    if (!bound) {
+                        // Safe fallback without custom aspect ratio if device camera driver rejects it
+                        val fallbackPreview = Preview.Builder().build().also {
+                            it.setSurfaceProvider(previewView.surfaceProvider)
+                        }
+                        val fallbackRecorder = Recorder.Builder()
+                            .setQualitySelector(QualitySelector.from(Quality.HD))
+                            .build()
+                        val fallbackVc = VideoCapture.withOutput(fallbackRecorder)
+                        videoCapture = fallbackVc
+                        cameraProvider.unbindAll()
+                        cameraProvider.bindToLifecycle(lifecycleOwner, selector, fallbackPreview, fallbackVc)
                     }
                 } else {
                     val ic = ImageCapture.Builder()
                         .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                        .setResolutionSelector(resolutionSelector)
                         .build()
                     imageCapture = ic
                     videoCapture = null
-                    if (palmAnalysis != null) {
-                        val boundWithAnalysis = runCatching {
-                            cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, ic, palmAnalysis)
-                        }.isSuccess
-                        if (!boundWithAnalysis) {
-                            cameraProvider.unbindAll()
-                            cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, ic)
-                        }
-                    } else {
+                    val bound = (palmAnalysis != null && runCatching {
+                        cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, ic, palmAnalysis)
+                    }.isSuccess) || runCatching {
+                        cameraProvider.unbindAll()
                         cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, ic)
+                    }.isSuccess
+                    if (!bound) {
+                        val fallbackPreview = Preview.Builder().build().also {
+                            it.setSurfaceProvider(previewView.surfaceProvider)
+                        }
+                        val fallbackIc = ImageCapture.Builder()
+                            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                            .build()
+                        imageCapture = fallbackIc
+                        cameraProvider.unbindAll()
+                        cameraProvider.bindToLifecycle(lifecycleOwner, selector, fallbackPreview, fallbackIc)
                     }
+                }
+                previewView.scaleType = PreviewView.ScaleType.FILL_CENTER
+                previewView.post {
+                    previewView.requestLayout()
+                    previewView.invalidate()
                 }
                 cameraError = null
             }.onFailure { err ->
@@ -425,6 +447,8 @@ fun BoothScreen(
             }
         }, ContextCompat.getMainExecutor(context))
     }
+
+    val latestPreviewRatioFloat by rememberUpdatedState(previewRatioFloat)
 
     fun takeSinglePhoto(onCaptured: (Bitmap?) -> Unit) {
         val ic = imageCapture
@@ -446,13 +470,15 @@ fun BoothScreen(
                     }
                     val oriented = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
                     if (oriented !== raw) raw.recycle()
+                    val cropped = cropToAspectRatio(oriented, latestPreviewRatioFloat)
+                    if (cropped !== oriented) oriented.recycle()
                     val preset = QualityPreset.fromKey(settings.photoQuality)
-                    val scaled = if (oriented.width > preset.maxWidth) {
-                        val h = (oriented.height.toFloat() * preset.maxWidth / oriented.width).toInt().coerceAtLeast(1)
-                        Bitmap.createScaledBitmap(oriented, preset.maxWidth, h, true).also {
-                            if (it !== oriented) oriented.recycle()
+                    val scaled = if (cropped.width > preset.maxWidth) {
+                        val h = (cropped.height.toFloat() * preset.maxWidth / cropped.width).toInt().coerceAtLeast(1)
+                        Bitmap.createScaledBitmap(cropped, preset.maxWidth, h, true).also {
+                            if (it !== cropped) cropped.recycle()
                         }
-                    } else oriented
+                    } else cropped
                     val filtered = ArayFilters.applyToBitmap(scaled, selectedFilterId)
                     if (filtered !== scaled) scaled.recycle()
                     ContextCompat.getMainExecutor(context).execute { onCaptured(filtered) }
@@ -472,16 +498,23 @@ fun BoothScreen(
         if (capturedShots.isEmpty()) return
         val preset = QualityPreset.fromKey(settings.photoQuality)
         isSaving = true
-        val result = viewModel.saveBoothComposite(
-            shots = capturedShots.toList(),
-            templateId = settings.selectedTemplateId,
-            aspectRatio = selectedRatio,
-            fitMode = settings.photoFitMode,
-            jpegQuality = preset.jpegQuality,
-            existingResult = existingResult
-        )
-        compositeResult = result
+        val saveOutcome = runCatching {
+            viewModel.saveBoothComposite(
+                shots = capturedShots.toList(),
+                templateId = settings.selectedTemplateId,
+                aspectRatio = selectedRatio,
+                fitMode = settings.photoFitMode,
+                jpegQuality = preset.jpegQuality,
+                existingResult = existingResult
+            )
+        }
         isSaving = false
+        val result = saveOutcome.getOrElse { err ->
+            statusBanner = null
+            cameraError = "Gagal menyimpan hasil foto: ${err.message ?: "periksa penyimpanan perangkat"}."
+            return
+        }
+        compositeResult = result
         statusBanner = null
         if (existingResult == null && settings.autoPrint && activity != null && result.bitmap != null) {
             viewModel.printBitmap(activity, result.bitmap, "ARAY_Q${result.queueNumber}")
@@ -514,7 +547,11 @@ fun BoothScreen(
                         val m = Matrix().apply { postScale(-1f, 1f) }
                         Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
                     } else raw
-                    ArayFilters.applyToBitmap(oriented, selectedFilterId)
+                    val cropped = cropToAspectRatio(oriented, latestPreviewRatioFloat)
+                    if (cropped !== oriented) oriented.recycle()
+                    ArayFilters.applyToBitmap(cropped, selectedFilterId).also {
+                        if (it !== cropped) cropped.recycle()
+                    }
                 }
             } else {
                 val deferred = kotlinx.coroutines.CompletableDeferred<Bitmap?>()
@@ -550,6 +587,10 @@ fun BoothScreen(
 
     fun startPhotoSequence() {
         if (isCapturingSequence || isSaving) return
+        if (storageInfo.freeBytes in 1 until (50L * 1024 * 1024)) {
+            cameraError = "Penyimpanan hampir penuh (<50 MB). Kosongkan ruang sebelum memotret agar data aman."
+            return
+        }
         scope.launch {
             isCapturingSequence = true
             capturedShots.clear()
@@ -574,8 +615,11 @@ fun BoothScreen(
                             val m = Matrix().apply { postScale(-1f, 1f) }
                             Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
                         } else raw
-                        val filtered = ArayFilters.applyToBitmap(oriented, selectedFilterId)
-                        filtered
+                        val cropped = cropToAspectRatio(oriented, latestPreviewRatioFloat)
+                        if (cropped !== oriented) oriented.recycle()
+                        ArayFilters.applyToBitmap(cropped, selectedFilterId).also {
+                            if (it !== cropped) cropped.recycle()
+                        }
                     }
                 } else {
                     val deferred = kotlinx.coroutines.CompletableDeferred<Bitmap?>()
@@ -612,9 +656,13 @@ fun BoothScreen(
             activeRecording?.stop()
             return
         }
+        if (storageInfo.freeBytes in 1 until (50L * 1024 * 1024)) {
+            cameraError = "Penyimpanan hampir penuh (<50 MB). Kosongkan ruang sebelum merekam video agar data aman."
+            return
+        }
         scope.launch {
             val event = viewModel.ensureEventForBooth()
-            val dir = viewModel.storageManager.ensureEventFolders(settings.storagePath, event.code)
+            val dir = viewModel.resolveEventDir(event, settings.storagePath)
             val videoFile = File(dir, "Videos/Original/${event.code}_${System.currentTimeMillis()}.mp4")
             val outputOptions = FileOutputOptions.Builder(videoFile).build()
             var pending = vc.output.prepareRecording(context, outputOptions)
@@ -694,7 +742,10 @@ fun BoothScreen(
                         val m = Matrix().apply { postScale(-1f, 1f) }
                         Bitmap.createBitmap(shot, 0, 0, shot.width, shot.height, m, true)
                     } else shot
-                    val filtered = ArayFilters.applyToBitmap(oriented, latestSelectedFilterId)
+                    val cropped = cropToAspectRatio(oriented, latestPreviewRatioFloat)
+                    if (cropped !== oriented) oriented.recycle()
+                    val filtered = ArayFilters.applyToBitmap(cropped, latestSelectedFilterId)
+                    if (filtered !== cropped) cropped.recycle()
                     capturedShots.add(filtered)
                     if (capturedShots.size >= latestRequiredShots) {
                         latestFinalize()
@@ -724,12 +775,6 @@ fun BoothScreen(
         }
     }
 
-    val previewRatioFloat = when (selectedRatio) {
-        "1:1" -> 1f
-        "4:3" -> 4f / 3f
-        "16:9" -> 16f / 9f
-        else -> 9f / 16f
-    }
     val filterDef = remember(selectedFilterId) { ArayFilters.findById(selectedFilterId) }
     val cameraSourceLabel = when (settings.cameraSource) {
         "uvc_capture_card" -> "USB Capture Card"
@@ -967,27 +1012,51 @@ fun BoothScreen(
                 }
             }
         } else {
-            // Camera Preview surface
-            Box(
+            // Camera Preview surface — deterministic BoxWithConstraints sizing fixes aspect ratio updates
+            // immediately for both Sony/Canon/Nikon Live View and CameraX PreviewView (no stale bounds!)
+            LaunchedEffect(selectedRatio, isSonyMode, mirrorPreview, selectedFilterId) {
+                if (!isSonyMode) {
+                    previewView.scaleType = PreviewView.ScaleType.FILL_CENTER
+                    previewView.post {
+                        previewView.requestLayout()
+                        previewView.invalidate()
+                    }
+                }
+            }
+            BoxWithConstraints(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
+                val availW = maxWidth
+                val availH = maxHeight
+                val containerRatio = if (availH.value > 0f) availW.value / availH.value else 9f / 16f
+                val targetW = if (previewRatioFloat > containerRatio) availW else availH * previewRatioFloat
+                val targetH = if (previewRatioFloat > containerRatio) availW / previewRatioFloat else availH
+                val framedPreviewModifier = Modifier
+                    .size(width = targetW, height = targetH)
+                    .clipToBounds()
+                    .border(1.dp, Color.White.copy(alpha = 0.24f))
+
                 if (isSonyMode) {
                     if (sonyLiveFrame != null) {
-                        Image(
-                            bitmap = sonyLiveFrame!!.asImageBitmap(),
-                            contentDescription = "Sony A7 Live View",
-                            contentScale = ContentScale.Crop,
-                            colorFilter = if (selectedFilterId != "original") {
-                                androidx.compose.ui.graphics.ColorFilter.colorMatrix(ColorMatrix(filterDef.matrix))
-                            } else null,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(previewRatioFloat, matchHeightConstraintsFirst = previewRatioFloat < 1f)
-                                .graphicsLayer {
-                                    if (mirrorPreview) scaleX = -1f
-                                }
-                        )
+                        Box(
+                            modifier = framedPreviewModifier,
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                bitmap = sonyLiveFrame!!.asImageBitmap(),
+                                contentDescription = "Camera Live View",
+                                contentScale = ContentScale.Crop,
+                                colorFilter = if (selectedFilterId != "original") {
+                                    androidx.compose.ui.graphics.ColorFilter.colorMatrix(ColorMatrix(filterDef.matrix))
+                                } else null,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        scaleX = if (mirrorPreview) -1f else 1f
+                                    }
+                            )
+                        }
                     } else {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1141,22 +1210,41 @@ fun BoothScreen(
                         }
                     }
                 } else if (hasCameraPermission) {
-                    AndroidView(
-                        factory = { previewView },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(previewRatioFloat, matchHeightConstraintsFirst = previewRatioFloat < 1f)
-                            .graphicsLayer {
-                                if (isFrontCamera && mirrorPreview) scaleX = -1f
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && selectedFilterId != "original") {
-                                    renderEffect = android.graphics.RenderEffect.createColorFilterEffect(
-                                        android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix(filterDef.matrix))
-                                    ).asComposeRenderEffect()
-                                } else {
-                                    renderEffect = null
+                    Box(
+                        modifier = framedPreviewModifier,
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AndroidView(
+                            factory = { previewView },
+                            update = { pv ->
+                                // Always read selectedRatio so Compose triggers relayout on ratio changes;
+                                // live viewfinder MUST always FILL_CENTER so the selected aspect ratio box
+                                // is genuinely filled edge-to-edge (no tiny letterboxed 3:4 preview!).
+                                val activeRatio = selectedRatio
+                                val targetScale = PreviewView.ScaleType.FILL_CENTER
+                                if (pv.scaleType != targetScale) {
+                                    pv.scaleType = targetScale
                                 }
-                            }
-                    )
+                                pv.tag = activeRatio
+                                pv.post {
+                                    pv.requestLayout()
+                                    pv.invalidate()
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    scaleX = if (isFrontCamera && mirrorPreview) -1f else 1f
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && selectedFilterId != "original") {
+                                        renderEffect = android.graphics.RenderEffect.createColorFilterEffect(
+                                            android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix(filterDef.matrix))
+                                        ).asComposeRenderEffect()
+                                    } else {
+                                        renderEffect = null
+                                    }
+                                }
+                        )
+                    }
                 } else {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1574,19 +1662,8 @@ fun BoothScreen(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Pick photo fallback for emulator / importing a shot
-                    Surface(
-                        onClick = {
-                            photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        },
-                        shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.14f),
-                        modifier = Modifier.size(52.dp).testTag("booth_import_photo_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Add photo from gallery", tint = Silver100)
-                        }
-                    }
+                    // Symmetric spacer to keep the main shutter button centered
+                    Spacer(modifier = Modifier.size(52.dp))
 
                     // Main Shutter Button
                     Box(
@@ -1706,5 +1783,20 @@ private fun BoothMinimalToggle(
                 )
             }
         }
+    }
+}
+
+private fun cropToAspectRatio(src: Bitmap, targetRatio: Float): Bitmap {
+    if (src.width <= 0 || src.height <= 0 || targetRatio <= 0f) return src
+    val srcRatio = src.width.toFloat() / src.height.toFloat()
+    if (kotlin.math.abs(srcRatio - targetRatio) < 0.01f) return src
+    return if (srcRatio > targetRatio) {
+        val newW = (src.height * targetRatio).toInt().coerceIn(1, src.width)
+        val x = (src.width - newW) / 2
+        Bitmap.createBitmap(src, x, 0, newW, src.height)
+    } else {
+        val newH = (src.width / targetRatio).toInt().coerceIn(1, src.height)
+        val y = (src.height - newH) / 2
+        Bitmap.createBitmap(src, 0, y, src.width, newH)
     }
 }

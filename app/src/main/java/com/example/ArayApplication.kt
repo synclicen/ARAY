@@ -22,6 +22,7 @@ class AppContainer(application: Application) {
     val eventRepository: EventRepository = EventRepository(database.eventDao(), storageManager)
     val mediaRepository: MediaRepository = MediaRepository(
         mediaDao = database.mediaDao(),
+        eventDao = database.eventDao(),
         sessionDao = database.sessionDao(),
         customTemplateDao = database.customTemplateDao(),
         printJobDao = database.printJobDao(),

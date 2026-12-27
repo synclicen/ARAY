@@ -88,7 +88,8 @@ data class AraySettings(
     val cameraMirror: Boolean = true,
     val photoQuality: String = "high", // small | medium | high | original
     val sonyWifiHost: String = "192.168.122.1",
-    val sonyWifiPort: Int = 8080
+    val sonyWifiPort: Int = 8080,
+    val activeEventId: String? = null
 )
 
 data class StorageInfo(
@@ -185,11 +186,13 @@ fun formatBytes(bytes: Long): String {
     return String.format(java.util.Locale.US, "%.1f %s", value, units[i])
 }
 
-private val QUEUE_NUMBER_REGEX = Regex("""_Q(\d{3,})_""")
+private val QUEUE_NUMBER_NEW_REGEX = Regex("""-(\d{3,})(?:_thumb)?\.[^.]+$""")
+private val QUEUE_NUMBER_LEGACY_REGEX = Regex("""_Q(\d{3,})_""")
 
 fun formatQueueNumber(number: Int): String = number.coerceAtLeast(1).toString().padStart(3, '0')
 
 fun extractQueueNumber(path: String): String? {
     val fileName = path.substringAfterLast('/').substringAfterLast('\\')
-    return QUEUE_NUMBER_REGEX.find(fileName)?.groupValues?.getOrNull(1)
+    return QUEUE_NUMBER_NEW_REGEX.find(fileName)?.groupValues?.getOrNull(1)
+        ?: QUEUE_NUMBER_LEGACY_REGEX.find(fileName)?.groupValues?.getOrNull(1)
 }

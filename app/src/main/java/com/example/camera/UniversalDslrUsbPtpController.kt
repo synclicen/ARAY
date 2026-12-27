@@ -171,6 +171,8 @@ class UniversalDslrUsbPtpController(private val context: Context) {
     @Volatile private var canonLiveViewParam: Int = 0x00100000
     @Volatile private var liveViewActive = false
     @Volatile private var supportedOps: Set<Int> = emptySet()
+    @Volatile private var lastCaptureCompletedMs: Long = 0L
+    private val downloadedHandles = HashSet<Int>()
 
     private var connection: UsbDeviceConnection? = null
     private var usbInterface: UsbInterface? = null
@@ -395,6 +397,8 @@ class UniversalDslrUsbPtpController(private val context: Context) {
             activeDevice = device
             transactionId = 1
             pendingPhysicalHandle = 0
+            downloadedHandles.clear()
+            lastCaptureCompletedMs = 0L
             supportedOps = emptySet()
 
             clearEndpointHalt(conn, outEndpoint)
@@ -661,9 +665,10 @@ class UniversalDslrUsbPtpController(private val context: Context) {
                     eventCode == EVENT_CANON_OBJECT_ADDED_EX2) && recSize >= 12
             ) {
                 val objHandle = buf.int
-                if (objHandle != 0) {
+                if (objHandle != 0 && objHandle !in downloadedHandles) {
                     pendingPhysicalHandle = objHandle
-                    if (!isCapturingPhoto) {
+                    val sinceLast = SystemClock.elapsedRealtime() - lastCaptureCompletedMs
+                    if (!isCapturingPhoto && sinceLast > 1200L) {
                         addLog("Shutter fisik Canon terdeteksi (handle=0x${objHandle.toString(16)})")
                         _physicalShutterEvents.tryEmit(Unit)
                     }
@@ -717,15 +722,19 @@ class UniversalDslrUsbPtpController(private val context: Context) {
                         handleCanonEvents(evt.data)
                     }
                 }
-                val handle = if (pendingPhysicalHandle != 0) {
+                val handle = if (pendingPhysicalHandle != 0 &&
+                    pendingPhysicalHandle !in beforeHandles &&
+                    pendingPhysicalHandle !in downloadedHandles
+                ) {
                     pendingPhysicalHandle
                 } else {
                     val after = fetchAllObjectHandles()
-                    after.firstOrNull { it !in beforeHandles } ?: 0
+                    after.firstOrNull { it !in beforeHandles && it !in downloadedHandles } ?: 0
                 }
                 if (handle != 0) {
                     val downloaded = downloadObjectByHandle(handle, isCanon = true)
                     if (downloaded != null) {
+                        downloadedHandles.add(handle)
                         pendingPhysicalHandle = 0
                         knownHandlesSnapshot = fetchAllObjectHandles()
                         return@withLock downloaded
@@ -792,10 +801,13 @@ class UniversalDslrUsbPtpController(private val context: Context) {
             val code = buf.short.toInt() and 0xFFFF
             val param = buf.int
             if (code == EVENT_NIKON_OBJECT_ADDED_SDRAM || code == EVENT_OBJECT_ADDED) {
-                if (param != 0) pendingPhysicalHandle = param
-                if (!isCapturingPhoto) {
-                    addLog("Shutter fisik Nikon terdeteksi (code=0x${code.toString(16)}, handle=0x${param.toString(16)})")
-                    _physicalShutterEvents.tryEmit(Unit)
+                if (param != 0 && param !in downloadedHandles) {
+                    pendingPhysicalHandle = param
+                    val sinceLast = SystemClock.elapsedRealtime() - lastCaptureCompletedMs
+                    if (!isCapturingPhoto && sinceLast > 1200L) {
+                        addLog("Shutter fisik Nikon terdeteksi (code=0x${code.toString(16)}, handle=0x${param.toString(16)})")
+                        _physicalShutterEvents.tryEmit(Unit)
+                    }
                 }
             } else if (code == EVENT_NIKON_CAPTURE_COMPLETE_SDRAM && !isCapturingPhoto) {
                 addLog("Capture selesai di SDRAM Nikon.")
@@ -887,15 +899,19 @@ class UniversalDslrUsbPtpController(private val context: Context) {
                         handleNikonEvents(evt.data)
                     }
                 }
-                val handle = if (pendingPhysicalHandle != 0) {
+                val handle = if (pendingPhysicalHandle != 0 &&
+                    pendingPhysicalHandle !in beforeHandles &&
+                    pendingPhysicalHandle !in downloadedHandles
+                ) {
                     pendingPhysicalHandle
                 } else {
                     val after = fetchAllObjectHandles()
-                    after.firstOrNull { it !in beforeHandles } ?: 0
+                    after.firstOrNull { it !in beforeHandles && it !in downloadedHandles } ?: 0
                 }
                 if (handle != 0) {
                     val downloaded = downloadObjectByHandle(handle, isCanon = false)
                     if (downloaded != null) {
+                        downloadedHandles.add(handle)
                         pendingPhysicalHandle = 0
                         knownHandlesSnapshot = fetchAllObjectHandles()
                         return@withLock downloaded
@@ -929,10 +945,13 @@ class UniversalDslrUsbPtpController(private val context: Context) {
                     hdr.int
                     if (type == TYPE_EVENT && code == EVENT_OBJECT_ADDED && n >= 16) {
                         val handle = ByteBuffer.wrap(buf, 12, 4).order(ByteOrder.LITTLE_ENDIAN).int
-                        if (handle != 0) pendingPhysicalHandle = handle
-                        if (!isCapturingPhoto) {
-                            addLog("Shutter fisik kamera terdeteksi (handle=0x${handle.toString(16)})")
-                            _physicalShutterEvents.tryEmit(Unit)
+                        if (handle != 0 && handle !in downloadedHandles) {
+                            pendingPhysicalHandle = handle
+                            val sinceLast = SystemClock.elapsedRealtime() - lastCaptureCompletedMs
+                            if (!isCapturingPhoto && sinceLast > 1200L) {
+                                addLog("Shutter fisik kamera terdeteksi (handle=0x${handle.toString(16)})")
+                                _physicalShutterEvents.tryEmit(Unit)
+                            }
                         }
                     }
                 }
@@ -951,15 +970,19 @@ class UniversalDslrUsbPtpController(private val context: Context) {
         val startMs = SystemClock.elapsedRealtime()
         while (SystemClock.elapsedRealtime() - startMs < 15000L) {
             val bytes = ioMutex.withLock {
-                val handle = if (pendingPhysicalHandle != 0) {
+                val handle = if (pendingPhysicalHandle != 0 &&
+                    pendingPhysicalHandle !in beforeHandles &&
+                    pendingPhysicalHandle !in downloadedHandles
+                ) {
                     pendingPhysicalHandle
                 } else {
                     val after = fetchAllObjectHandles()
-                    after.firstOrNull { it !in beforeHandles } ?: 0
+                    after.firstOrNull { it !in beforeHandles && it !in downloadedHandles } ?: 0
                 }
                 if (handle != 0) {
                     val downloaded = downloadObjectByHandle(handle, isCanon = false)
                     if (downloaded != null) {
+                        downloadedHandles.add(handle)
                         pendingPhysicalHandle = 0
                         knownHandlesSnapshot = fetchAllObjectHandles()
                         return@withLock downloaded
@@ -1013,7 +1036,8 @@ class UniversalDslrUsbPtpController(private val context: Context) {
                 addLog("Foto diterima dari $currentModelLabel ($mb MB).")
                 decodeScaledBitmap(bytes, MAX_CAPTURED_BITMAP_EDGE)
             } else {
-                _liveViewFrame.value?.copy(Bitmap.Config.ARGB_8888, false)
+                addLog("Foto terbaru belum diterima dari $currentModelLabel — tidak menggunakan frame lama/Live View.")
+                null
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -1021,6 +1045,7 @@ class UniversalDslrUsbPtpController(private val context: Context) {
             addLog("Error capture $currentModelLabel: ${e.message}")
             null
         } finally {
+            lastCaptureCompletedMs = SystemClock.elapsedRealtime()
             isCapturingPhoto = false
         }
     }
@@ -1032,15 +1057,16 @@ class UniversalDslrUsbPtpController(private val context: Context) {
             val startMs = SystemClock.elapsedRealtime()
             while (SystemClock.elapsedRealtime() - startMs < 10000L) {
                 val bytes = ioMutex.withLock {
-                    val handle = if (pendingPhysicalHandle != 0) {
+                    val handle = if (pendingPhysicalHandle != 0 && pendingPhysicalHandle !in downloadedHandles) {
                         pendingPhysicalHandle
                     } else {
                         val after = fetchAllObjectHandles()
-                        after.firstOrNull { it !in knownHandlesSnapshot } ?: 0
+                        after.firstOrNull { it !in knownHandlesSnapshot && it !in downloadedHandles } ?: 0
                     }
                     if (handle != 0) {
                         val data = downloadObjectByHandle(handle, isCanon = activeBrand == PtpCameraBrand.CANON)
                         if (data != null) {
+                            downloadedHandles.add(handle)
                             pendingPhysicalHandle = 0
                             knownHandlesSnapshot = fetchAllObjectHandles()
                             return@withLock data
@@ -1055,6 +1081,7 @@ class UniversalDslrUsbPtpController(private val context: Context) {
             }
             null
         } finally {
+            lastCaptureCompletedMs = SystemClock.elapsedRealtime()
             isCapturingPhoto = false
         }
     }
@@ -1411,6 +1438,9 @@ class UniversalDslrUsbPtpController(private val context: Context) {
         eventDrainJob?.cancel()
         streamJob = null
         eventDrainJob = null
+        pendingPhysicalHandle = 0
+        downloadedHandles.clear()
+        lastCaptureCompletedMs = 0L
         runCatching {
             if (connection != null) {
                 if (liveViewActive) {

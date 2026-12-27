@@ -1,6 +1,7 @@
 package com.example.data.storage
 
 import android.app.Activity
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -13,9 +14,12 @@ import android.graphics.Paint
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbManager
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.os.StatFs
 import android.print.PrintAttributes
 import android.print.PrintManager
+import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import com.example.data.model.AraySettings
@@ -28,8 +32,72 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 class LocalStorageManager(private val context: Context) {
+
+    private val safSubFolderCache = ConcurrentHashMap<String, Uri>()
+
+    fun hasSufficientFreeSpace(storagePath: String, minBytes: Long = 50L * 1024 * 1024): Boolean {
+        return runCatching {
+            val dir = getRootDir(storagePath)
+            val stat = StatFs(dir.absolutePath)
+            stat.availableBlocksLong * stat.blockSizeLong >= minBytes
+        }.getOrDefault(true)
+    }
+
+    fun cleanupTempFiles(storagePath: String): Int {
+        return runCatching {
+            val root = File(getRootDir(storagePath), "Events")
+            if (!root.exists()) return@runCatching 0
+            var removed = 0
+            root.walkTopDown().forEach { file ->
+                if (file.isFile && (file.name.endsWith(".tmp") || (file.length() == 0L && (file.extension.equals("jpg", true) || file.extension.equals("mp4", true))))) {
+                    if (runCatching { file.delete() }.getOrDefault(false)) {
+                        removed++
+                    }
+                }
+            }
+            removed
+        }.getOrDefault(0)
+    }
+
+    fun invalidateSafFolderCache(treeUriString: String? = null) {
+        if (treeUriString == null) {
+            safSubFolderCache.clear()
+        } else {
+            val prefix = "$treeUriString|"
+            safSubFolderCache.keys.removeAll { it.startsWith(prefix) }
+        }
+    }
+
+    private fun writeBytesAtomically(destFile: File, writeBlock: (FileOutputStream) -> Unit) {
+        destFile.parentFile?.mkdirs()
+        val tmpFile = File(destFile.parentFile, "${destFile.name}.tmp")
+        try {
+            FileOutputStream(tmpFile).use { out ->
+                writeBlock(out)
+                out.flush()
+                runCatching { out.fd.sync() }
+            }
+            if (!tmpFile.exists() || tmpFile.length() == 0L) {
+                throw IllegalStateException("Temp file is empty: ${tmpFile.name}")
+            }
+            if (destFile.exists() && !destFile.delete()) {
+                // On some filesystems renameTo overwrites even if delete isn't needed
+            }
+            if (!tmpFile.renameTo(destFile)) {
+                tmpFile.copyTo(destFile, overwrite = true)
+                tmpFile.delete()
+            }
+            if (!destFile.exists() || destFile.length() == 0L) {
+                throw IllegalStateException("Saved file is empty after commit: ${destFile.name}")
+            }
+        } catch (e: Exception) {
+            runCatching { tmpFile.delete() }
+            throw e
+        }
+    }
 
     fun getRootDir(storagePath: String): File {
         val dir = if (storagePath.isNotBlank()) File(storagePath) else {
@@ -41,8 +109,38 @@ class LocalStorageManager(private val context: Context) {
         return dir
     }
 
-    fun ensureEventFolders(storagePath: String, eventCode: String): File {
-        val eventDir = File(File(getRootDir(storagePath), "Events"), eventCode)
+    fun buildEventFolderName(eventName: String, fallbackCode: String): String {
+        val cleaned = eventName.trim()
+            .replace(Regex("""[^A-Za-z0-9\s_-]"""), "")
+            .replace(Regex("""[\s_-]+"""), "_")
+            .trim('_')
+            .take(48)
+        return cleaned.ifBlank { fallbackCode }
+    }
+
+    fun ensureEventFolders(
+        storagePath: String,
+        eventCode: String,
+        eventName: String? = null,
+        existingEventPath: String? = null
+    ): File {
+        val candidateDir = if (!existingEventPath.isNullOrBlank()) {
+            File(existingEventPath)
+        } else {
+            null
+        }
+        val eventDir = if (candidateDir != null && (candidateDir.mkdirs() || candidateDir.exists()) && candidateDir.canWrite()) {
+            candidateDir
+        } else {
+            val eventsRoot = File(getRootDir(storagePath), "Events")
+            val baseName = if (!eventName.isNullOrBlank()) buildEventFolderName(eventName, eventCode) else eventCode
+            val candidate = File(eventsRoot, baseName)
+            if (candidate.exists() && eventName != null && candidate.absolutePath != existingEventPath) {
+                File(eventsRoot, "${baseName}_${eventCode.takeLast(4)}")
+            } else {
+                candidate
+            }
+        }
         listOf(
             "Photos/Original",
             "Photos/Edited",
@@ -56,6 +154,79 @@ class LocalStorageManager(private val context: Context) {
             "Metadata"
         ).forEach { File(eventDir, it).mkdirs() }
         return eventDir
+    }
+
+    fun writeEventMetadata(
+        eventDir: File,
+        code: String,
+        name: String,
+        client: String?,
+        venue: String?,
+        eventDate: String?,
+        operator: String?,
+        status: String,
+        createdAt: String,
+        localFolderLabel: String? = null,
+        driveFolderLabel: String? = null
+    ) {
+        runCatching {
+            val metaDir = File(eventDir, "Metadata").apply { mkdirs() }
+            val json = org.json.JSONObject().apply {
+                put("code", code)
+                put("name", name)
+                put("client", client ?: "")
+                put("venue", venue ?: "")
+                put("eventDate", eventDate ?: "")
+                put("operator", operator ?: "")
+                put("status", status)
+                put("folderName", eventDir.name)
+                put("localFolderLabel", localFolderLabel ?: "")
+                put("driveFolderLabel", driveFolderLabel ?: "")
+                put("createdAt", createdAt)
+            }
+            val destFile = File(metaDir, "event.json")
+            writeBytesAtomically(destFile) { out ->
+                out.write(json.toString(2).toByteArray(Charsets.UTF_8))
+            }
+        }
+    }
+
+    private fun resolveOrCreateSafSubFolder(treeUriString: String, subFolderName: String): DocumentFile {
+        val cacheKey = "$treeUriString|$subFolderName"
+        safSubFolderCache[cacheKey]?.let { cachedUri ->
+            val cached = runCatching { DocumentFile.fromTreeUri(context, cachedUri) ?: DocumentFile.fromSingleUri(context, cachedUri) }.getOrNull()
+            if (cached != null && cached.exists() && cached.isDirectory && cached.canWrite()) {
+                return cached
+            }
+            safSubFolderCache.remove(cacheKey)
+        }
+        val treeUri = Uri.parse(treeUriString)
+        val rootDoc = DocumentFile.fromTreeUri(context, treeUri)
+            ?: throw IllegalStateException("Cannot access selected backup folder.")
+        val targetDir = rootDoc.findFile(subFolderName)?.takeIf { it.isDirectory }
+            ?: rootDoc.createDirectory(subFolderName)
+            ?: throw IllegalStateException("Could not create event folder in backup storage.")
+        safSubFolderCache[cacheKey] = targetDir.uri
+        return targetDir
+    }
+
+    suspend fun ensureSafEventFolder(treeUriString: String, eventFolderName: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                resolveOrCreateSafSubFolder(treeUriString, eventFolderName).uri.toString()
+            }
+        }
+
+    fun extractEventFolderNameFromPath(path: String): String {
+        val normalized = path.replace('\\', '/')
+        val marker = "/Events/"
+        val idx = normalized.indexOf(marker)
+        if (idx >= 0) {
+            val after = normalized.substring(idx + marker.length)
+            val folder = after.substringBefore('/').trim()
+            if (folder.isNotBlank()) return folder
+        }
+        return "ARAY_Backup"
     }
 
     fun getStorageInfo(storagePath: String): StorageInfo {
@@ -98,36 +269,169 @@ class LocalStorageManager(private val context: Context) {
         thumbFile: File,
         jpegQuality: Int
     ): Pair<String, String> = withContext(Dispatchers.IO) {
+        require(!bitmap.isRecycled) { "Cannot save a recycled bitmap." }
         destFile.parentFile?.mkdirs()
         thumbFile.parentFile?.mkdirs()
-        FileOutputStream(destFile).use { out ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(50, 100), out)
+        writeBytesAtomically(destFile) { out ->
+            val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(50, 100), out)
+            if (!ok) {
+                throw IllegalStateException("Failed to compress image to ${destFile.name}")
+            }
         }
         val maxThumb = 480
         val scale = (maxThumb.toFloat() / maxOf(bitmap.width, bitmap.height).coerceAtLeast(1)).coerceAtMost(1f)
         val thumbW = (bitmap.width * scale).toInt().coerceAtLeast(1)
         val thumbH = (bitmap.height * scale).toInt().coerceAtLeast(1)
         val thumb = Bitmap.createScaledBitmap(bitmap, thumbW, thumbH, true)
-        FileOutputStream(thumbFile).use { out ->
-            thumb.compress(Bitmap.CompressFormat.JPEG, 78, out)
+        runCatching {
+            writeBytesAtomically(thumbFile) { out ->
+                thumb.compress(Bitmap.CompressFormat.JPEG, 78, out)
+            }
         }
         if (thumb !== bitmap) thumb.recycle()
         val checksum = computeSha256(destFile)
         destFile.absolutePath to checksum
     }
 
+    /**
+     * Copies a saved photo into Android's public MediaStore folder (Pictures/ARAY/{eventFolderName}/...)
+     * with zero extra storage permissions on Android 10+ (API 29+), making captures immediately visible
+     * in the device Gallery and File Manager.
+     */
+    suspend fun saveImageToPublicGallery(
+        sourceFile: File,
+        eventFolderName: String,
+        subFolder: String? = null,
+        displayName: String = sourceFile.name,
+        replaceExisting: Boolean = false
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!sourceFile.exists() || sourceFile.length() == 0L) {
+                throw IllegalStateException("Source photo is missing or empty.")
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                return@runCatching sourceFile.absolutePath
+            }
+            val safeFolder = buildEventFolderName(eventFolderName, "ARAY_Event")
+            val relativePath = buildString {
+                append(Environment.DIRECTORY_PICTURES)
+                append("/ARAY/")
+                append(safeFolder)
+                if (!subFolder.isNullOrBlank()) {
+                    append("/")
+                    append(subFolder.trim('/'))
+                }
+            }
+            val mime = when (sourceFile.extension.lowercase()) {
+                "png" -> "image/png"
+                "webp" -> "image/webp"
+                else -> "image/jpeg"
+            }
+            val resolver = context.contentResolver
+            if (replaceExisting) {
+                runCatching {
+                    val sel = "${MediaStore.Images.Media.DISPLAY_NAME}=? AND ${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?"
+                    resolver.delete(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, sel, arrayOf(displayName, "$relativePath%"))
+                }
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
+                put(MediaStore.Images.Media.MIME_TYPE, mime)
+                put(MediaStore.Images.Media.RELATIVE_PATH, relativePath)
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Could not create MediaStore image entry.")
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    FileInputStream(sourceFile).use { input ->
+                        input.copyTo(out)
+                    }
+                    out.flush()
+                } ?: throw IllegalStateException("Could not open MediaStore image output stream.")
+                val done = ContentValues().apply {
+                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                }
+                resolver.update(uri, done, null, null)
+            } catch (e: Exception) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
+            }
+            uri.toString()
+        }
+    }
+
+    /**
+     * Copies a recorded video into Android's public MediaStore folder (Movies/ARAY/{eventFolderName}/)
+     * with zero extra storage permissions on Android 10+ (API 29+).
+     */
+    suspend fun saveVideoToPublicGallery(
+        sourceFile: File,
+        eventFolderName: String,
+        displayName: String = sourceFile.name
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!sourceFile.exists() || sourceFile.length() == 0L) {
+                throw IllegalStateException("Source video is missing or empty.")
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                return@runCatching sourceFile.absolutePath
+            }
+            val safeFolder = buildEventFolderName(eventFolderName, "ARAY_Event")
+            val relativePath = "${Environment.DIRECTORY_MOVIES}/ARAY/$safeFolder"
+            val mime = when (sourceFile.extension.lowercase()) {
+                "webm" -> "video/webm"
+                else -> "video/mp4"
+            }
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
+                put(MediaStore.Video.Media.MIME_TYPE, mime)
+                put(MediaStore.Video.Media.RELATIVE_PATH, relativePath)
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Could not create MediaStore video entry.")
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    FileInputStream(sourceFile).use { input ->
+                        input.copyTo(out)
+                    }
+                    out.flush()
+                } ?: throw IllegalStateException("Could not open MediaStore video output stream.")
+                val done = ContentValues().apply {
+                    put(MediaStore.Video.Media.IS_PENDING, 0)
+                }
+                resolver.update(uri, done, null, null)
+            } catch (e: Exception) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
+            }
+            uri.toString()
+        }
+    }
+
     suspend fun backupFileToSafFolder(
         localFile: File,
         treeUriString: String,
-        subFolderName: String
+        subFolderName: String,
+        replaceExisting: Boolean = false
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val treeUri = Uri.parse(treeUriString)
-            val rootDoc = DocumentFile.fromTreeUri(context, treeUri)
-                ?: throw IllegalStateException("Cannot access selected backup folder.")
-            val targetDir = rootDoc.findFile(subFolderName)?.takeIf { it.isDirectory }
-                ?: rootDoc.createDirectory(subFolderName)
-                ?: rootDoc
+            if (!localFile.exists() || localFile.length() == 0L) {
+                throw IllegalStateException("Local file missing or empty: ${localFile.name}")
+            }
+            val targetDir = runCatching {
+                resolveOrCreateSafSubFolder(treeUriString, subFolderName)
+            }.getOrElse {
+                invalidateSafFolderCache(treeUriString)
+                val treeUri = Uri.parse(treeUriString)
+                val rootDoc = DocumentFile.fromTreeUri(context, treeUri)
+                    ?: throw IllegalStateException("Cannot access selected backup folder.")
+                rootDoc.findFile(subFolderName)?.takeIf { it.isDirectory }
+                    ?: rootDoc.createDirectory(subFolderName)
+                    ?: rootDoc
+            }
             val mime = when (localFile.extension.lowercase()) {
                 "png" -> "image/png"
                 "webp" -> "image/webp"
@@ -135,15 +439,28 @@ class LocalStorageManager(private val context: Context) {
                 "webm" -> "video/webm"
                 else -> "image/jpeg"
             }
-            val existing = targetDir.findFile(localFile.name)
-            existing?.delete()
+            if (replaceExisting) {
+                // Only scan existing folder on explicit overwrite (e.g. retake) to stay O(1) for 5K-file events
+                runCatching { targetDir.findFile(localFile.name)?.delete() }
+            }
             val docFile = targetDir.createFile(mime, localFile.name)
-                ?: throw IllegalStateException("Failed to create remote file in backup folder.")
-            context.contentResolver.openOutputStream(docFile.uri)?.use { out ->
-                FileInputStream(localFile).use { input ->
-                    input.copyTo(out)
+                ?: targetDir.createFile("application/octet-stream", localFile.name)
+                ?: throw IllegalStateException("Failed to create file in backup folder.")
+            var bytesWritten = 0L
+            try {
+                context.contentResolver.openOutputStream(docFile.uri)?.use { out ->
+                    FileInputStream(localFile).use { input ->
+                        bytesWritten = input.copyTo(out)
+                    }
+                    out.flush()
+                } ?: throw IllegalStateException("Failed to write to backup folder.")
+                if (bytesWritten == 0L) {
+                    throw IllegalStateException("Written backup file is empty: ${localFile.name}")
                 }
-            } ?: throw IllegalStateException("Failed to write to backup folder.")
+            } catch (e: Exception) {
+                runCatching { docFile.delete() }
+                throw e
+            }
             docFile.uri.toString()
         }
     }

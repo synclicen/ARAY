@@ -423,9 +423,21 @@ fun AraySettingRow(
             )
         }
         Column(modifier = Modifier.weight(1f)) {
-            Text(text = label, color = Silver100, style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = label,
+                color = Silver100,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
             if (!hint.isNullOrBlank()) {
-                Text(text = hint, color = Silver500, style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    text = hint,
+                    color = Silver500,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
         control()

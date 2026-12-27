@@ -13,11 +13,15 @@ import com.example.data.model.AraySettings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 
 private val Context.arayDataStore: DataStore<Preferences> by preferencesDataStore(name = "aray_settings")
 
 class SettingsRepository(private val context: Context) {
+
+    private val updateMutex = Mutex()
 
     private val defaultStoragePath: String by lazy {
         val base = context.getExternalFilesDir(null) ?: context.filesDir
@@ -73,6 +77,7 @@ class SettingsRepository(private val context: Context) {
         val PHOTO_QUALITY = stringPreferencesKey("photo_quality")
         val SONY_WIFI_HOST = stringPreferencesKey("sony_wifi_host")
         val SONY_WIFI_PORT = intPreferencesKey("sony_wifi_port")
+        val ACTIVE_EVENT_ID = stringPreferencesKey("active_event_id")
     }
 
     val settingsFlow: Flow<AraySettings> = context.arayDataStore.data.map { prefs ->
@@ -124,15 +129,18 @@ class SettingsRepository(private val context: Context) {
             cameraMirror = prefs[Keys.CAMERA_MIRROR] ?: true,
             photoQuality = prefs[Keys.PHOTO_QUALITY] ?: "high",
             sonyWifiHost = prefs[Keys.SONY_WIFI_HOST] ?: "192.168.122.1",
-            sonyWifiPort = prefs[Keys.SONY_WIFI_PORT] ?: 8080
+            sonyWifiPort = prefs[Keys.SONY_WIFI_PORT] ?: 8080,
+            activeEventId = prefs[Keys.ACTIVE_EVENT_ID]
         )
     }
 
     suspend fun current(): AraySettings = settingsFlow.first()
 
     suspend fun update(transform: (AraySettings) -> AraySettings) {
-        val next = transform(current())
-        save(next)
+        updateMutex.withLock {
+            val next = transform(current())
+            save(next)
+        }
     }
 
     suspend fun save(s: AraySettings) {
@@ -185,6 +193,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.PHOTO_QUALITY] = s.photoQuality
             prefs[Keys.SONY_WIFI_HOST] = s.sonyWifiHost
             prefs[Keys.SONY_WIFI_PORT] = s.sonyWifiPort
+            if (s.activeEventId != null) prefs[Keys.ACTIVE_EVENT_ID] = s.activeEventId else prefs.remove(Keys.ACTIVE_EVENT_ID)
         }
     }
 }

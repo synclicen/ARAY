@@ -126,6 +126,8 @@ class SonyUsbPtpController(private val context: Context) {
 
     @Volatile private var isCapturingPhoto: Boolean = false
     @Volatile private var objectAddedFlag: Boolean = false
+    @Volatile private var lastCapturedFingerprint: String? = null
+    @Volatile private var lastCaptureCompletedMs: Long = 0L
 
     private var connection: UsbDeviceConnection? = null
     private var usbInterface: UsbInterface? = null
@@ -628,7 +630,8 @@ class SonyUsbPtpController(private val context: Context) {
                     if (type == TYPE_EVENT && len >= 8) {
                         if (code == EVENT_SONY_OBJECT_ADDED || code == EVENT_OBJECT_ADDED) {
                             objectAddedFlag = true
-                            if (!isCapturingPhoto) {
+                            val sinceLastDone = SystemClock.elapsedRealtime() - lastCaptureCompletedMs
+                            if (!isCapturingPhoto && sinceLastDone > 1200L) {
                                 addLog("Shutter fisik terdeteksi (event 0x${code.toString(16).uppercase()}, ${read}B).")
                                 _physicalShutterEvents.tryEmit(Unit)
                             }
@@ -750,6 +753,7 @@ class SonyUsbPtpController(private val context: Context) {
         if (connection == null) return@withContext null
         isCapturingPhoto = true
         objectAddedFlag = false
+        val previousFingerprint = lastCapturedFingerprint
         try {
             val bytes = if (isSonySdioActive) {
                 addLog("Memicu shutter Sony A7 (USB SDIO)...")
@@ -762,6 +766,8 @@ class SonyUsbPtpController(private val context: Context) {
                         val s1Ok = runCatching { sendControlCommand(PROP_SONY_SHUTTER_S1, 0x02) }.isSuccess
                         addLog(if (s1Ok) "AF S1 ditekan..." else "S1 dilewati (MF?), lanjut S2...")
                         delay(350)
+                        // Reset flag right before S2 so only the event triggered by THIS shot counts
+                        objectAddedFlag = false
                         sendControlCommand(PROP_SONY_SHUTTER_S2, 0x02)
                         delay(220)
                     }
@@ -773,7 +779,13 @@ class SonyUsbPtpController(private val context: Context) {
                         runCatching { sendControlCommand(PROP_SONY_SHUTTER_S1, 0x01) }
                     }
                 }
-                runCatching { pollSonyCapturedObject(timeoutTotalMs = 20000L) }
+                runCatching {
+                    pollSonyCapturedObject(
+                        timeoutTotalMs = 20000L,
+                        requireFreshObjectAdded = epInt != null,
+                        previousFingerprint = previousFingerprint
+                    )
+                }
                     .onFailure { addLog("Polling 0xFFFFC001 gagal: ${it.message}") }
                     .getOrNull()
             } else {
@@ -796,8 +808,8 @@ class SonyUsbPtpController(private val context: Context) {
             if (bytes != null) {
                 decodeScaledBitmap(bytes, MAX_CAPTURED_BITMAP_EDGE)
             } else {
-                addLog("Fallback ke frame Live View terakhir.")
-                _liveViewFrame.value?.copy(Bitmap.Config.ARGB_8888, false)
+                addLog("Foto terbaru belum diterima dari Sony A7 — tidak menggunakan frame lama/Live View.")
+                null
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -805,6 +817,8 @@ class SonyUsbPtpController(private val context: Context) {
             addLog("Error capture: ${e.message}")
             null
         } finally {
+            objectAddedFlag = false
+            lastCaptureCompletedMs = SystemClock.elapsedRealtime()
             isCapturingPhoto = false
         }
     }
@@ -813,23 +827,48 @@ class SonyUsbPtpController(private val context: Context) {
         if (connection == null || !isSonySdioActive) return@withContext null
         isCapturingPhoto = true
         objectAddedFlag = true
+        val previousFingerprint = lastCapturedFingerprint
         try {
             addLog("Mengambil foto asli dari tombol shutter fisik Sony A7...")
-            val bytes = runCatching { pollSonyCapturedObject(timeoutTotalMs = 15000L, skipZeroSizeCheck = true) }
+            val bytes = runCatching {
+                pollSonyCapturedObject(
+                    timeoutTotalMs = 15000L,
+                    skipZeroSizeCheck = true,
+                    requireFreshObjectAdded = false,
+                    previousFingerprint = previousFingerprint
+                )
+            }
                 .onFailure { addLog("Gagal polling foto shutter fisik: ${it.message}") }
                 .getOrNull()
             bytes?.let { decodeScaledBitmap(it, MAX_CAPTURED_BITMAP_EDGE) }
         } finally {
             objectAddedFlag = false
+            lastCaptureCompletedMs = SystemClock.elapsedRealtime()
             isCapturingPhoto = false
         }
     }
 
-    private suspend fun pollSonyCapturedObject(timeoutTotalMs: Long, skipZeroSizeCheck: Boolean = false): ByteArray {
+    private suspend fun pollSonyCapturedObject(
+        timeoutTotalMs: Long,
+        skipZeroSizeCheck: Boolean = false,
+        requireFreshObjectAdded: Boolean = false,
+        previousFingerprint: String? = null
+    ): ByteArray {
         val startMs = SystemClock.elapsedRealtime()
+        // Wait for Sony's 0xC201 object-added event before reading 0xFFFFC001 so we never grab
+        // the leftover photo still sitting in RAM from the previous shot or session.
+        val objectAddedDeadlineMs = startMs + minOf(timeoutTotalMs, 6500L)
         var lastInfoSize = 0L
         var lastRespCode = -1
+        var skippedStaleCount = 0
+
         while (SystemClock.elapsedRealtime() - startMs < timeoutTotalMs) {
+            val now = SystemClock.elapsedRealtime()
+            if (requireFreshObjectAdded && !objectAddedFlag && now < objectAddedDeadlineMs) {
+                delay(120)
+                continue
+            }
+
             val result = ioMutex.withLock {
                 val info = runCatching {
                     sendCommandAndReceive(OP_GET_OBJECT_INFO, intArrayOf(HANDLE_SONY_CAPTURED), timeoutMs = 1500)
@@ -854,17 +893,44 @@ class SonyUsbPtpController(private val context: Context) {
                 }
                 null
             }
+
             if (result != null) {
+                val fp = computeCaptureFingerprint(result)
+                if (previousFingerprint != null && fp == previousFingerprint) {
+                    skippedStaleCount++
+                    if (skippedStaleCount == 1 || skippedStaleCount % 5 == 0) {
+                        addLog("Buffer 0xFFFFC001 masih berisi foto sebelumnya — menunggu foto baru...")
+                    }
+                    delay(220)
+                    continue
+                }
+                lastCapturedFingerprint = fp
+                objectAddedFlag = false
                 val mb = String.format(Locale.US, "%.2f", result.size / (1024f * 1024f))
-                addLog("Foto asli penuh diterima dari Sony A7 ($mb MB).")
+                addLog("Foto asli baru diterima dari Sony A7 ($mb MB).")
                 return result
             }
             delay(220)
         }
         throw IllegalStateException(
-            "Timeout mengambil foto (info=${lastInfoSize}B, kode=0x${lastRespCode.toString(16).uppercase()}). " +
+            "Timeout mengambil foto baru (info=${lastInfoSize}B, kode=0x${lastRespCode.toString(16).uppercase()}, stale=$skippedStaleCount). " +
                 "Set Still Img. Save Dest. = 'PC+Camera' atau 'PC Only', format JPEG."
         )
+    }
+
+    private fun computeCaptureFingerprint(data: ByteArray): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        md.update(ByteBuffer.allocate(4).putInt(data.size).array())
+        val chunk = 65536
+        if (data.size <= chunk * 3) {
+            md.update(data)
+        } else {
+            md.update(data, 0, chunk)
+            val mid = (data.size - chunk) / 2
+            md.update(data, mid, chunk)
+            md.update(data, data.size - chunk, chunk)
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun clearEndpointHalt(conn: UsbDeviceConnection, endpoint: UsbEndpoint) {
@@ -1167,6 +1233,9 @@ class SonyUsbPtpController(private val context: Context) {
         streamJob = null
         eventDrainJob = null
         isSonySdioActive = false
+        objectAddedFlag = false
+        lastCapturedFingerprint = null
+        lastCaptureCompletedMs = 0L
         runCatching {
             if (connection != null) {
                 runCatching { sendCommandAndReceive(OP_CLOSE_SESSION, intArrayOf(), timeoutMs = 400) }

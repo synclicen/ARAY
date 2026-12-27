@@ -97,6 +97,9 @@ class ArayViewModel(private val container: AppContainer) : ViewModel() {
     private val _syncPaused = MutableStateFlow(false)
     val syncPaused: StateFlow<Boolean> = _syncPaused.asStateFlow()
 
+    private val _recoveryNotice = MutableStateFlow<String?>(null)
+    val recoveryNotice: StateFlow<String?> = _recoveryNotice.asStateFlow()
+
     val settings: StateFlow<AraySettings?> = settingsRepo.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
@@ -175,14 +178,49 @@ class ArayViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             refreshLicenseStatus()
             val s = settingsRepo.current()
+            if (!s.activeEventId.isNullOrBlank()) {
+                _activeEventId.value = s.activeEventId
+            }
             _storageInfo.value = withContext(Dispatchers.IO) {
                 storageManager.getStorageInfo(s.storagePath)
             }
             _licenseChecked.value = true
+            runStartupRecovery(s)
         }
         viewModelScope.launch {
             refreshUsbCameras()
         }
+    }
+
+    private fun runStartupRecovery(s: AraySettings) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val stuckRecovered = mediaRepo.recoverStuckUploads()
+                val tempCleaned = storageManager.cleanupTempFiles(s.storagePath)
+                val allEvents = eventRepo.eventsFlow.first()
+                val orphanRecovered = mediaRepo.reconcileOrphanedMedia(allEvents, s)
+                if (stuckRecovered > 0 || orphanRecovered > 0 || tempCleaned > 0) {
+                    val parts = buildList {
+                        if (orphanRecovered > 0) add("$orphanRecovered file terselamatkan")
+                        if (stuckRecovered > 0) add("$stuckRecovered antrean sync dilanjutkan")
+                        if (tempCleaned > 0) add("$tempCleaned file sementara dibersihkan")
+                    }
+                    _recoveryNotice.value = "Pemulihan otomatis: ${parts.joinToString(" · ")}. Semua data aman."
+                }
+                val hasAnyDrive = (s.googleDriveConnected && !s.backupFolderUri.isNullOrBlank()) ||
+                    allEvents.any { !it.driveSafTreeUri.isNullOrBlank() }
+                if (hasAnyDrive && !_syncPaused.value) {
+                    mediaRepo.syncPending(s)
+                }
+                if (tempCleaned > 0 || orphanRecovered > 0) {
+                    _storageInfo.value = storageManager.getStorageInfo(s.storagePath)
+                }
+            }
+        }
+    }
+
+    fun dismissRecoveryNotice() {
+        _recoveryNotice.value = null
     }
 
     fun refreshLicenseStatus() {
@@ -217,6 +255,9 @@ class ArayViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setActiveEvent(id: String?) {
         _activeEventId.value = id
+        viewModelScope.launch {
+            settingsRepo.update { it.copy(activeEventId = id) }
+        }
     }
 
     suspend fun createEvent(
@@ -224,7 +265,11 @@ class ArayViewModel(private val container: AppContainer) : ViewModel() {
         client: String?,
         venue: String?,
         eventDate: String?,
-        operator: String?
+        operator: String?,
+        localSafTreeUri: String? = null,
+        localSafLabel: String? = null,
+        driveSafTreeUri: String? = null,
+        driveSafLabel: String? = null
     ): EventEntity {
         val s = settingsRepo.current()
         val created = eventRepo.createEvent(
@@ -234,16 +279,51 @@ class ArayViewModel(private val container: AppContainer) : ViewModel() {
             eventDate = eventDate,
             operator = operator,
             templateId = s.selectedTemplateId,
-            storageRoot = s.storagePath
+            storageRoot = s.storagePath,
+            localSafTreeUri = localSafTreeUri,
+            localSafLabel = localSafLabel,
+            driveSafTreeUri = driveSafTreeUri,
+            driveSafLabel = driveSafLabel
         )
         _activeEventId.value = created.id
+        settingsRepo.update { it.copy(activeEventId = created.id) }
         return created
+    }
+
+    suspend fun updateEvent(
+        id: String,
+        name: String,
+        client: String?,
+        venue: String?,
+        eventDate: String?,
+        operator: String?,
+        localSafTreeUri: String?,
+        localSafLabel: String?,
+        driveSafTreeUri: String?,
+        driveSafLabel: String?
+    ) {
+        eventRepo.updateEvent(
+            id = id,
+            name = name,
+            client = client,
+            venue = venue,
+            eventDate = eventDate,
+            operator = operator,
+            localSafTreeUri = localSafTreeUri,
+            localSafLabel = localSafLabel,
+            driveSafTreeUri = driveSafTreeUri,
+            driveSafLabel = driveSafLabel
+        )
     }
 
     fun duplicateEvent(id: String) {
         viewModelScope.launch {
             val s = settingsRepo.current()
-            eventRepo.duplicateEvent(id, s.storagePath)
+            eventRepo.duplicateEvent(
+                id = id,
+                storageRoot = s.storagePath,
+                safBackupTreeUri = if (s.googleDriveConnected) s.backupFolderUri else null
+            )
         }
     }
 
@@ -251,10 +331,26 @@ class ArayViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { eventRepo.archiveEvent(id) }
     }
 
+    fun restoreEvent(id: String) {
+        viewModelScope.launch { eventRepo.restoreEvent(id) }
+    }
+
+    fun resolveEventDir(event: EventEntity, storagePath: String): File {
+        return storageManager.ensureEventFolders(
+            storagePath = storagePath,
+            eventCode = event.code,
+            eventName = event.name,
+            existingEventPath = event.storagePath
+        )
+    }
+
     fun deleteEvent(id: String) {
         viewModelScope.launch {
             eventRepo.deleteEvent(id)
-            if (_activeEventId.value == id) _activeEventId.value = null
+            if (_activeEventId.value == id) {
+                _activeEventId.value = null
+                settingsRepo.update { it.copy(activeEventId = null) }
+            }
         }
     }
 
@@ -420,15 +516,27 @@ class ArayViewModel(private val container: AppContainer) : ViewModel() {
         _syncMessage.value = "Sync resumed"
     }
 
+    private fun hasDriveTargetForEvent(event: EventEntity, s: AraySettings): Boolean {
+        return !event.driveSafTreeUri.isNullOrBlank() ||
+            (s.googleDriveConnected && !s.backupFolderUri.isNullOrBlank())
+    }
+
+    private fun shouldAutoSyncForEvent(event: EventEntity, s: AraySettings): Boolean {
+        return !event.driveSafTreeUri.isNullOrBlank() ||
+            (s.googleDriveConnected && s.autoBackup && !s.backupFolderUri.isNullOrBlank())
+    }
+
     fun runSyncNow() {
         if (_syncBusy.value || _syncPaused.value) return
         viewModelScope.launch {
             _syncBusy.value = true
             try {
                 val s = settingsRepo.current()
+                val hasAnyDrive = (s.googleDriveConnected && !s.backupFolderUri.isNullOrBlank()) ||
+                    events.value.any { !it.driveSafTreeUri.isNullOrBlank() }
                 val (backed, failed) = mediaRepo.syncPending(s)
                 _syncMessage.value = when {
-                    !s.googleDriveConnected -> "Connect a backup folder first."
+                    !hasAnyDrive -> "Connect a Drive folder in Settings or per Event first."
                     backed > 0 -> "Sync complete: $backed file(s) backed up"
                     failed > 0 -> "Sync finished with $failed failed file(s)"
                     else -> "All files are already backed up"
@@ -459,21 +567,34 @@ class ArayViewModel(private val container: AppContainer) : ViewModel() {
             _activeEventId.value = existing.id
             return existing
         }
-        return createEvent("ARAY Booth Session", null, null, null, null)
+        val s = settingsRepo.current()
+        return createEvent(
+            name = "ARAY Booth Session",
+            client = null,
+            venue = null,
+            eventDate = null,
+            operator = null,
+            driveSafTreeUri = if (s.googleDriveConnected) s.backupFolderUri else null,
+            driveSafLabel = if (s.googleDriveConnected) s.backupFolderLabel else null
+        )
     }
 
     private suspend fun nextQueueNumber(eventId: String, eventDir: File): String {
         val dbCount = mediaRepo.countSessionsByEvent(eventId)
+        val maxInDb = mediaRepo.getOriginalPathsByEvent(eventId)
+            .mapNotNull { extractQueueNumber(it)?.toIntOrNull() }
+            .maxOrNull() ?: 0
         val folders = listOf(
             File(eventDir, "Photos/Prints"),
             File(eventDir, "Videos/Original")
         )
         val maxOnDisk = folders.flatMap { dir ->
             dir.listFiles()?.mapNotNull { file ->
-                extractQueueNumber(file.name)?.toIntOrNull()
+                if (!file.isFile || file.name.endsWith(".tmp")) null
+                else extractQueueNumber(file.name)?.toIntOrNull()
             }.orEmpty()
         }.maxOrNull() ?: 0
-        return formatQueueNumber(maxOf(dbCount, maxOnDisk) + 1)
+        return formatQueueNumber(maxOf(dbCount, maxInDb, maxOnDisk) + 1)
     }
 
     suspend fun saveBoothComposite(
@@ -486,7 +607,10 @@ class ArayViewModel(private val container: AppContainer) : ViewModel() {
     ): BoothCaptureResult = withContext(Dispatchers.IO) {
         val event = ensureEventForBooth()
         val s = settingsRepo.current()
-        val eventDir = storageManager.ensureEventFolders(s.storagePath, event.code)
+        if (!storageManager.hasSufficientFreeSpace(s.storagePath)) {
+            throw IllegalStateException("Penyimpanan hampir penuh (<50 MB). Kosongkan ruang sebelum memotret agar data aman.")
+        }
+        val eventDir = resolveEventDir(event, s.storagePath)
         val isRetakeUpdate = existingResult != null && !existingResult.isVideo
         val queueStr = if (isRetakeUpdate) existingResult!!.queueNumber else nextQueueNumber(event.id, eventDir)
         val sessionId = if (isRetakeUpdate) {
@@ -494,27 +618,7 @@ class ArayViewModel(private val container: AppContainer) : ViewModel() {
         } else {
             mediaRepo.createSession(event.id, "photo", shots.size).id
         }
-        val ts = System.currentTimeMillis()
-
-        // Save individual raw shots (local-first pipeline) on initial capture
-        if (!isRetakeUpdate) {
-            shots.forEachIndexed { idx, bmp ->
-                val rawFile = File(eventDir, "Photos/Original/${event.code}_Q${queueStr}_shot${idx + 1}_${ts}.jpg")
-                val rawThumb = File(eventDir, "Photos/Thumbnails/${event.code}_Q${queueStr}_shot${idx + 1}_${ts}_thumb.jpg")
-                val (savedPath, checksum) = storageManager.saveBitmapWithThumbnail(bmp, rawFile, rawThumb, jpegQuality)
-                mediaRepo.recordMedia(
-                    eventId = event.id,
-                    sessionId = sessionId,
-                    type = "photo",
-                    originalPath = savedPath,
-                    thumbnailPath = rawThumb.absolutePath,
-                    checksum = checksum,
-                    initialSyncStatus = if (s.googleDriveConnected && s.autoBackup) "PENDING" else "LOCAL_ONLY"
-                )
-            }
-        }
-
-        // Composite template
+        // Composite template only (no individual raw shots saved)
         val custom = customTemplates.value.firstOrNull { it.id == templateId }
         val compositeBmp = if (custom != null) {
             ArayTemplates.compositeCustom(custom, shots, fitMode)
@@ -524,11 +628,34 @@ class ArayViewModel(private val container: AppContainer) : ViewModel() {
             ArayTemplates.compositeBuiltIn(builtIn, shots, aspectRatio, fitMode)
         }
 
-        val compFileName = "${event.code}_Q${queueStr}_composite.jpg"
+        val eventPrefix = storageManager.buildEventFolderName(event.name, event.code)
+        val baseName = "${eventPrefix}-${queueStr}"
+        val compFileName = "$baseName.jpg"
         val compFile = File(eventDir, "Photos/Prints/$compFileName")
-        val compThumb = File(eventDir, "Photos/Thumbnails/${event.code}_Q${queueStr}_composite_thumb.jpg")
+        val compThumb = File(eventDir, "Photos/Thumbnails/${baseName}_thumb.jpg")
         val (compPath, compChecksum) = storageManager.saveBitmapWithThumbnail(compositeBmp, compFile, compThumb, jpegQuality)
+        val compPathFile = File(compPath)
+        storageManager.saveImageToPublicGallery(
+            sourceFile = compPathFile,
+            eventFolderName = eventDir.name,
+            subFolder = null,
+            displayName = compFileName,
+            replaceExisting = isRetakeUpdate
+        )
+        if (!event.localSafTreeUri.isNullOrBlank()) {
+            val localCopy = storageManager.backupFileToSafFolder(
+                localFile = compPathFile,
+                treeUriString = event.localSafTreeUri,
+                subFolderName = eventDir.name,
+                replaceExisting = isRetakeUpdate
+            )
+            localCopy.onFailure { err ->
+                _syncMessage.value = "Gagal simpan ke folder lokal event: ${err.message}"
+            }
+        }
 
+        val shouldSyncDrive = shouldAutoSyncForEvent(event, s)
+        val hasDriveTarget = hasDriveTargetForEvent(event, s)
         val compMedia = mediaRepo.recordMedia(
             eventId = event.id,
             sessionId = sessionId,
@@ -536,11 +663,11 @@ class ArayViewModel(private val container: AppContainer) : ViewModel() {
             originalPath = compPath,
             thumbnailPath = compThumb.absolutePath,
             checksum = compChecksum,
-            initialSyncStatus = if (s.googleDriveConnected && s.autoBackup) "PENDING" else "LOCAL_ONLY",
+            initialSyncStatus = if (shouldSyncDrive || hasDriveTarget) "PENDING" else "LOCAL_ONLY",
             existingId = if (isRetakeUpdate) existingResult?.media?.id else null
         )
 
-        if (s.googleDriveConnected && s.autoBackup && !_syncPaused.value) {
+        if (shouldSyncDrive && !_syncPaused.value) {
             viewModelScope.launch { mediaRepo.syncPending(s) }
         }
         refreshStorageInfo()
@@ -556,10 +683,14 @@ class ArayViewModel(private val container: AppContainer) : ViewModel() {
     suspend fun saveRecordedVideo(videoFile: File): BoothCaptureResult = withContext(Dispatchers.IO) {
         val event = ensureEventForBooth()
         val s = settingsRepo.current()
-        val eventDir = storageManager.ensureEventFolders(s.storagePath, event.code)
+        if (!storageManager.hasSufficientFreeSpace(s.storagePath)) {
+            throw IllegalStateException("Penyimpanan hampir penuh (<50 MB). Kosongkan ruang agar video aman.")
+        }
+        val eventDir = resolveEventDir(event, s.storagePath)
         val queueStr = nextQueueNumber(event.id, eventDir)
         val session = mediaRepo.createSession(event.id, "video", 1)
-        val finalName = "${event.code}_Q${queueStr}_video.mp4"
+        val eventPrefix = storageManager.buildEventFolderName(event.name, event.code)
+        val finalName = "${eventPrefix}-${queueStr}.mp4"
         val targetFile = File(eventDir, "Videos/Original/$finalName")
         val finalFile = if (videoFile.absolutePath != targetFile.absolutePath && videoFile.renameTo(targetFile)) {
             targetFile
@@ -567,6 +698,24 @@ class ArayViewModel(private val container: AppContainer) : ViewModel() {
             videoFile
         }
         val checksum = storageManager.computeSha256(finalFile)
+        storageManager.saveVideoToPublicGallery(
+            sourceFile = finalFile,
+            eventFolderName = eventDir.name,
+            displayName = finalFile.name
+        )
+        if (!event.localSafTreeUri.isNullOrBlank()) {
+            val localCopy = storageManager.backupFileToSafFolder(
+                localFile = finalFile,
+                treeUriString = event.localSafTreeUri,
+                subFolderName = eventDir.name,
+                replaceExisting = false
+            )
+            localCopy.onFailure { err ->
+                _syncMessage.value = "Gagal simpan video ke folder lokal event: ${err.message}"
+            }
+        }
+        val shouldSyncDrive = shouldAutoSyncForEvent(event, s)
+        val hasDriveTarget = hasDriveTargetForEvent(event, s)
         val entity = mediaRepo.recordMedia(
             eventId = event.id,
             sessionId = session.id,
@@ -574,9 +723,9 @@ class ArayViewModel(private val container: AppContainer) : ViewModel() {
             originalPath = finalFile.absolutePath,
             thumbnailPath = null,
             checksum = checksum,
-            initialSyncStatus = if (s.googleDriveConnected && s.autoBackup) "PENDING" else "LOCAL_ONLY"
+            initialSyncStatus = if (shouldSyncDrive || hasDriveTarget) "PENDING" else "LOCAL_ONLY"
         )
-        if (s.googleDriveConnected && s.autoBackup && !_syncPaused.value) {
+        if (shouldSyncDrive && !_syncPaused.value) {
             viewModelScope.launch { mediaRepo.syncPending(s) }
         }
         refreshStorageInfo()

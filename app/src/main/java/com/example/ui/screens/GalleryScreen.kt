@@ -58,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -75,7 +76,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.data.db.MediaEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.example.data.model.SyncStatus
 import com.example.data.model.extractQueueNumber
 import com.example.ui.components.ArayBadge
@@ -124,29 +128,43 @@ fun GalleryScreen(viewModel: ArayViewModel) {
 
     val eventNames = remember(events) { events.associate { it.id to it.name } }
 
-    val dedupedMedia = remember(allMedia) {
-        allMedia.distinctBy { it.originalPath }
+    val filtered by produceState<List<MediaEntity>>(
+        initialValue = emptyList(),
+        allMedia,
+        typeFilter,
+        eventFilterId,
+        searchQuery,
+        sortNewest,
+        eventNames
+    ) {
+        value = withContext(Dispatchers.Default) {
+            val q = searchQuery.trim().lowercase()
+            val deduped = allMedia.distinctBy { it.originalPath }
+            deduped
+                .filter { item ->
+                    val typeOk = typeFilter == "all" || item.type == typeFilter
+                    val eventOk = eventFilterId == null || item.eventId == eventFilterId
+                    val searchOk = if (q.isEmpty()) true else {
+                        val fileName = File(item.originalPath).name.lowercase()
+                        val queueStr = extractQueueNumber(item.originalPath)?.lowercase().orEmpty()
+                        queueStr.contains(q.removePrefix("#")) ||
+                            fileName.contains(q) ||
+                            (eventNames[item.eventId]?.lowercase()?.contains(q) == true)
+                    }
+                    typeOk && eventOk && searchOk
+                }
+                .let { list ->
+                    if (sortNewest) list.sortedByDescending { it.createdAt } else list.sortedBy { it.createdAt }
+                }
+        }
     }
-    val rawShotIds = remember(dedupedMedia) {
-        dedupedMedia.filter { it.originalPath.contains("/Original/") && it.type == "photo" }.map { it.id }
-    }
-    val filtered = remember(dedupedMedia, typeFilter, eventFilterId, searchQuery, sortNewest) {
-        val q = searchQuery.trim().lowercase()
-        dedupedMedia
-            .filter { item ->
-                val typeOk = typeFilter == "all" || item.type == typeFilter
-                val eventOk = eventFilterId == null || item.eventId == eventFilterId
-                val fileName = File(item.originalPath).name.lowercase()
-                val queueStr = extractQueueNumber(item.originalPath)?.lowercase().orEmpty()
-                val searchOk = q.isEmpty() ||
-                    queueStr.contains(q.removePrefix("#")) ||
-                    fileName.contains(q) ||
-                    (eventNames[item.eventId]?.lowercase()?.contains(q) == true)
-                typeOk && eventOk && searchOk
-            }
-            .let { list ->
-                if (sortNewest) list.sortedByDescending { it.createdAt } else list.sortedBy { it.createdAt }
-            }
+    val rawShotIds by produceState<List<String>>(initialValue = emptyList(), allMedia) {
+        value = withContext(Dispatchers.Default) {
+            allMedia
+                .distinctBy { it.originalPath }
+                .filter { it.originalPath.contains("/Original/") && it.type == "photo" }
+                .map { it.id }
+        }
     }
     val paged = remember(filtered, pageCount) { filtered.take(pageCount) }
 
@@ -389,8 +407,15 @@ fun GalleryScreen(viewModel: ArayViewModel) {
                             .testTag("gallery_item_${item.id}")
                     ) {
                         val displayFile = item.thumbnailPath?.takeIf { File(it).exists() } ?: item.originalPath
+                        val thumbRequest = remember(displayFile) {
+                            ImageRequest.Builder(context)
+                                .data(File(displayFile))
+                                .size(360)
+                                .crossfade(false)
+                                .build()
+                        }
                         AsyncImage(
-                            model = File(displayFile),
+                            model = thumbRequest,
                             contentDescription = "Captured ${item.type}",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -516,8 +541,15 @@ fun GalleryScreen(viewModel: ArayViewModel) {
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
+                        val fullRequest = remember(current.originalPath) {
+                            ImageRequest.Builder(context)
+                                .data(File(current.originalPath))
+                                .size(1920)
+                                .crossfade(false)
+                                .build()
+                        }
                         AsyncImage(
-                            model = File(current.originalPath),
+                            model = fullRequest,
                             contentDescription = "Full media preview",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize()

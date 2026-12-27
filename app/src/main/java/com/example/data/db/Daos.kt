@@ -18,10 +18,13 @@ interface EventDao {
     @Query("SELECT * FROM events WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): EventEntity?
 
+    @Query("SELECT code FROM events")
+    suspend fun getAllCodes(): List<String>
+
     @Query("SELECT COUNT(*) FROM events")
     suspend fun countAll(): Int
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(event: EventEntity)
 
     @Update
@@ -54,11 +57,20 @@ interface MediaDao {
     @Query("SELECT * FROM media WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): MediaEntity?
 
+    @Query("SELECT original_path FROM media")
+    suspend fun getAllOriginalPaths(): List<String>
+
+    @Query("SELECT original_path FROM media WHERE event_id = :eventId")
+    suspend fun getOriginalPathsByEvent(eventId: String): List<String>
+
     @Query("SELECT * FROM media WHERE sync_status IN ('LOCAL_ONLY', 'PENDING', 'FAILED', 'RETRYING', 'OFFLINE') ORDER BY created_at ASC")
     suspend fun getPendingForSync(): List<MediaEntity>
 
     @Query("SELECT * FROM media WHERE sync_status = 'FAILED'")
     suspend fun getFailed(): List<MediaEntity>
+
+    @Query("UPDATE media SET sync_status = 'PENDING', last_error = 'Dipulihkan otomatis setelah aplikasi dimulai ulang' WHERE sync_status IN ('UPLOADING', 'RETRYING')")
+    suspend fun recoverStuckUploads(): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(media: MediaEntity)

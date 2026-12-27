@@ -25,10 +25,13 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Collections
+import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -84,9 +87,14 @@ fun DashboardScreen(
     syncStats: SyncQueueSummary,
     printedCount: Int,
     storageInfo: StorageInfo,
+    recoveryNotice: String? = null,
+    onDismissRecovery: () -> Unit = {},
     onNavigate: (ArayDestination) -> Unit,
     onSelectEventAndOpenBooth: (String) -> Unit
 ) {
+    val hasPerEventDrive = events.any { !it.driveSafTreeUri.isNullOrBlank() }
+    val cloudConnected = settings.googleDriveConnected || hasPerEventDrive
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -94,6 +102,32 @@ fun DashboardScreen(
         contentPadding = PaddingValues(18.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        if (!recoveryNotice.isNullOrBlank()) {
+            item {
+                ArayCard(
+                    backgroundColor = PurpleHaze500.copy(alpha = 0.2f),
+                    borderColor = Gold400.copy(alpha = 0.55f),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("dashboard_recovery_banner")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Default.HealthAndSafety, contentDescription = "Status pemulihan", tint = Gold300, modifier = Modifier.size(20.dp))
+                        Text(
+                            text = recoveryNotice,
+                            color = Silver100,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = onDismissRecovery) {
+                            Icon(Icons.Default.Close, contentDescription = "Tutup pemberitahuan", tint = Silver300)
+                        }
+                    }
+                }
+            }
+        }
         // Hero Header
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -162,11 +196,15 @@ fun DashboardScreen(
                     )
                     StatCard(
                         title = "Cloud",
-                        value = if (settings.googleDriveConnected) "Connected" else "Local-only",
-                        subtitle = if (settings.googleDriveConnected) "${syncStats.synced}/${syncStats.total} synced" else "Not connected",
+                        value = if (cloudConnected) "Connected" else "Local-only",
+                        subtitle = when {
+                            cloudConnected && syncStats.pending > 0 -> "${syncStats.synced}/${syncStats.total} · ${syncStats.pending} antre"
+                            cloudConnected -> "${syncStats.synced}/${syncStats.total} synced"
+                            else -> "Not connected"
+                        },
                         icon = Icons.Default.Cloud,
-                        tint = if (settings.googleDriveConnected) Gold300 else Silver200,
-                        bgColors = if (settings.googleDriveConnected) {
+                        tint = if (cloudConnected) Gold300 else Silver200,
+                        bgColors = if (cloudConnected) {
                             listOf(Gold400.copy(alpha = 0.18f), Gold400.copy(alpha = 0.06f))
                         } else {
                             listOf(Silver300.copy(alpha = 0.14f), Silver300.copy(alpha = 0.05f))

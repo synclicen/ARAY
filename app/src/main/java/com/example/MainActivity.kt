@@ -23,6 +23,7 @@ import com.example.ui.screens.EventsScreen
 import com.example.ui.screens.FirstRunScreen
 import com.example.ui.screens.GalleryScreen
 import com.example.ui.screens.LicenseGateScreen
+import com.example.ui.screens.PickedEventFolder
 import com.example.ui.screens.PrinterScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SyncCenterScreen
@@ -62,9 +63,13 @@ class MainActivity : ComponentActivity() {
                 val syncStats by viewModel.syncStats.collectAsStateWithLifecycle()
                 val printedCount by viewModel.printedCount.collectAsStateWithLifecycle()
                 val storageInfo by viewModel.storageInfo.collectAsStateWithLifecycle()
+                val recoveryNotice by viewModel.recoveryNotice.collectAsStateWithLifecycle()
 
                 var currentDestination by remember { mutableStateOf(ArayDestination.DASHBOARD) }
                 var showKioskExitDialog by remember { mutableStateOf(false) }
+
+                var pickedEventLocalFolder by remember { mutableStateOf<PickedEventFolder?>(null) }
+                var pickedEventDriveFolder by remember { mutableStateOf<PickedEventFolder?>(null) }
 
                 val backupFolderLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.OpenDocumentTree()
@@ -74,6 +79,28 @@ class MainActivity : ComponentActivity() {
                         runCatching { contentResolver.takePersistableUriPermission(uri, takeFlags) }
                         val docName = DocumentFile.fromTreeUri(this, uri)?.name ?: uri.lastPathSegment ?: "Backup Folder"
                         viewModel.connectBackupFolder(uri, docName)
+                    }
+                }
+
+                val eventLocalFolderLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocumentTree()
+                ) { uri ->
+                    if (uri != null) {
+                        val takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        runCatching { contentResolver.takePersistableUriPermission(uri, takeFlags) }
+                        val docName = DocumentFile.fromTreeUri(this, uri)?.name ?: uri.lastPathSegment ?: "Folder Lokal"
+                        pickedEventLocalFolder = PickedEventFolder(uri.toString(), docName)
+                    }
+                }
+
+                val eventDriveFolderLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocumentTree()
+                ) { uri ->
+                    if (uri != null) {
+                        val takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        runCatching { contentResolver.takePersistableUriPermission(uri, takeFlags) }
+                        val docName = DocumentFile.fromTreeUri(this, uri)?.name ?: uri.lastPathSegment ?: "Folder Drive"
+                        pickedEventDriveFolder = PickedEventFolder(uri.toString(), docName)
                     }
                 }
 
@@ -131,6 +158,8 @@ class MainActivity : ComponentActivity() {
                                     syncStats = syncStats,
                                     printedCount = printedCount,
                                     storageInfo = storageInfo,
+                                    recoveryNotice = recoveryNotice,
+                                    onDismissRecovery = { viewModel.dismissRecoveryNotice() },
                                     onNavigate = { currentDestination = it },
                                     onSelectEventAndOpenBooth = { id ->
                                         viewModel.setActiveEvent(id)
@@ -141,12 +170,44 @@ class MainActivity : ComponentActivity() {
                                 ArayDestination.EVENTS -> EventsScreen(
                                     events = events,
                                     activeEventId = activeEventId,
+                                    settings = s,
+                                    pickedLocalFolder = pickedEventLocalFolder,
+                                    pickedDriveFolder = pickedEventDriveFolder,
+                                    onConsumePickedLocalFolder = { pickedEventLocalFolder = null },
+                                    onConsumePickedDriveFolder = { pickedEventDriveFolder = null },
+                                    onPickLocalFolder = { eventLocalFolderLauncher.launch(null) },
+                                    onPickDriveFolder = { eventDriveFolderLauncher.launch(null) },
                                     onSetActive = { viewModel.setActiveEvent(it) },
-                                    onCreateEvent = { name, client, venue, date, op ->
-                                        viewModel.createEvent(name, client, venue, date, op)
+                                    onCreateEvent = { name, client, venue, date, op, localUri, localLabel, driveUri, driveLabel ->
+                                        viewModel.createEvent(
+                                            name = name,
+                                            client = client,
+                                            venue = venue,
+                                            eventDate = date,
+                                            operator = op,
+                                            localSafTreeUri = localUri,
+                                            localSafLabel = localLabel,
+                                            driveSafTreeUri = driveUri,
+                                            driveSafLabel = driveLabel
+                                        )
+                                    },
+                                    onUpdateEvent = { id, name, client, venue, date, op, localUri, localLabel, driveUri, driveLabel ->
+                                        viewModel.updateEvent(
+                                            id = id,
+                                            name = name,
+                                            client = client,
+                                            venue = venue,
+                                            eventDate = date,
+                                            operator = op,
+                                            localSafTreeUri = localUri,
+                                            localSafLabel = localLabel,
+                                            driveSafTreeUri = driveUri,
+                                            driveSafLabel = driveLabel
+                                        )
                                     },
                                     onDuplicate = { viewModel.duplicateEvent(it) },
                                     onArchive = { viewModel.archiveEvent(it) },
+                                    onRestore = { viewModel.restoreEvent(it) },
                                     onDelete = { viewModel.deleteEvent(it) }
                                 )
 
