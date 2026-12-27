@@ -92,7 +92,7 @@ jobs:
               block = (
                   "    signingConfigs {\n"
                   "        create(\"releaseConfig\") {\n"
-                  "            storeFile = file(\"release.keystore\")\n"
+                  "            storeFile = file(\"${rootDir}/release.keystore\")\n"
                   "            storePassword = System.getenv(\"RELEASE_KEYSTORE_PASSWORD\")\n"
                   "            keyAlias = System.getenv(\"RELEASE_KEY_ALIAS\")\n"
                   "            keyPassword = System.getenv(\"RELEASE_KEY_PASSWORD\")\n"
